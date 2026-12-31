@@ -53,6 +53,8 @@ class RimeEngine(
     // Tracks progressive partial commits (e.g. "你知道" + "我在" + "干吗") to auto-learn full self-made phrase
     private var pendingPhraseCode = StringBuilder()
     private var pendingPhraseText = StringBuilder()
+    // Ephemeral RAM-only rolling tail (max 7 chars) for cross-commit contextual association & bigram boost
+    private var recentCommittedTail: String = ""
 
     /**
      * Non-blocking initialization: immediately serves core words while extracting
@@ -245,9 +247,11 @@ class RimeEngine(
 
             if (consumeLen >= composingBuffer.length) {
                 composingBuffer.clear()
-                currentAssociations = fallback.predictNextWords(chosen.text)
+                recentCommittedTail = (recentCommittedTail + chosen.text).takeLast(7)
+                currentAssociations = fallback.predictNextWords(recentCommittedTail)
             } else {
                 composingBuffer.delete(0, consumeLen)
+                recentCommittedTail = (recentCommittedTail + chosen.text).takeLast(7)
                 currentAssociations = emptyList()
             }
             selectedT9Syllable = null
@@ -258,12 +262,14 @@ class RimeEngine(
 
     suspend fun selectAssociation(index: Int): String? = mutex.withLock {
         val chosen = currentAssociations.getOrNull(index) ?: return@withLock null
-        currentAssociations = fallback.predictNextWords(chosen.text)
+        recentCommittedTail = (recentCommittedTail + chosen.text).takeLast(7)
+        currentAssociations = fallback.predictNextWords(recentCommittedTail)
         publishState()
         chosen.text
     }
 
     suspend fun clearAssociations() = mutex.withLock {
+        recentCommittedTail = ""
         if (currentAssociations.isNotEmpty()) {
             currentAssociations = emptyList()
             publishState()
@@ -353,6 +359,7 @@ class RimeEngine(
         composingBuffer.clear()
         pendingPhraseCode.clear()
         pendingPhraseText.clear()
+        recentCommittedTail = ""
         selectedT9Syllable = null
         currentAssociations = emptyList()
         publishState()
@@ -365,6 +372,7 @@ class RimeEngine(
             schema = activeSchema,
             selectedT9Syllable = selectedT9Syllable,
             applyLearnedBoost = !incognitoMode,
+            prevContext = recentCommittedTail,
         )
         val preeditStr = selectedT9Syllable ?: raw
         val displayPreedit = if (selectedT9Syllable != null) {

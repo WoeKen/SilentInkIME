@@ -195,6 +195,28 @@ class FallbackOfflineEngineTest {
             assertTrue("Prefix huashe should auto-suggest 画蛇添足, got: ${pref1.take(5).map { it.text }}", pref1.take(5).any { it.text == "画蛇添足" })
             val (pref2, _) = engine.decode("shouzhu", InputSchema.PINYIN_26)
             assertTrue("Prefix shouzhu should auto-suggest 守株待兔, got: ${pref2.take(5).map { it.text }}", pref2.take(5).any { it.text == "守株待兔" })
+
+            // 5. Literary/folk 5-8 char sayings, cross-commit context boost & deep next-word association
+            val (laosou, _) = engine.decode("laosouxiwantong", InputSchema.PINYIN_26)
+            assertEquals("老叟戏顽童", laosou.first().text)
+
+            val (laosouInit, _) = engine.decode("lsxwt", InputSchema.PINYIN_26)
+            assertTrue("Initials lsxwt -> 老叟戏顽童", laosouInit.take(3).any { it.text == "老叟戏顽童" })
+
+            val nextAfterLaosou = engine.predictNextWords("老叟")
+            assertTrue("Next-word after 老叟 -> 戏顽童", nextAfterLaosou.any { it.text == "戏顽童" })
+
+            val (ctxBoosted, _) = engine.decode("xiwantong", InputSchema.PINYIN_26, prevContext = "老叟")
+            assertEquals("戏顽童", ctxBoosted.first().text)
+
+            val (verse, _) = engine.decode("shanchongshuifuyiwulu", InputSchema.PINYIN_26)
+            assertEquals("山重水复疑无路", verse.first().text)
+
+            val nextAfterVerse = engine.predictNextWords("山重水复")
+            assertTrue("Next-word after 山重水复 -> 疑无路", nextAfterVerse.any { it.text == "疑无路" })
+
+            val nextAfterNizai = engine.predictNextWords("你在")
+            assertTrue("Next-word after 你在 -> 干嘛", nextAfterNizai.any { it.text == "干嘛" })
         } finally {
             tempDir.deleteRecursively()
         }
