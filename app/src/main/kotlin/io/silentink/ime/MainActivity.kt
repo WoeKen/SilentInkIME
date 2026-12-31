@@ -86,8 +86,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.silentink.ime.privacy.DataShredder
 import io.silentink.ime.privacy.PrivacySelfAudit
-import io.silentink.ime.updater.DictPackUpdater
-import io.silentink.ime.updater.DictSyncProgress
 import io.silentink.ime.updater.ReleaseUpdater
 import io.silentink.ime.updater.UpdateCheckResult
 import io.silentink.ime.updater.UpdateReleaseInfo
@@ -140,11 +138,11 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
     val clipboardEntries by app.clipboardManager.entries.collectAsState()
     val loadedWordCount by app.rimeEngine.loadedWordCount.collectAsState()
     val updateState by app.updateManager.state.collectAsState()
+    val dictSyncState by app.dictSyncManager.state.collectAsState()
 
     var route by remember { mutableStateOf(SettingsRoute.HOME) }
     var auditTick by remember { mutableIntStateOf(0) }
     var backupPassphrase by remember { mutableStateOf("") }
-    var dictSyncProgress by remember { mutableStateOf<DictSyncProgress?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     fun showToast(msg: String) {
@@ -357,32 +355,14 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
                     app = app,
                     settings = settings,
                     loadedWordCount = loadedWordCount,
-                    dictSyncProgress = dictSyncProgress,
+                    dictSyncProgress = dictSyncState.progress,
                     backupPassphrase = backupPassphrase,
                     onBackupPassphraseChange = { backupPassphrase = it },
                     onSyncOnlineDicts = {
-                        if (dictSyncProgress == null) {
-                            scope.launch {
-                                dictSyncProgress = DictSyncProgress("", 0L, -1L, "正在连接开源词库源…")
-                                val res = DictPackUpdater.syncLatestRimeIceDicts(
-                                    sharedDataDir = app.rimeEngine.getAssetManager().sharedDataDir,
-                                    mirrorPrefix = app.settingsStore.settings.value.updater.customMirrorPrefix,
-                                    onProgress = { p -> dictSyncProgress = p },
-                                )
-                                res.fold(
-                                    onSuccess = { info ->
-                                        dictSyncProgress = DictSyncProgress("", 1L, 1L, "正在重建离线 Bigram 索引…")
-                                        app.rimeEngine.hotRedeploy()
-                                        dictSyncProgress = null
-                                        showToast("已同步 ${info.updatedFiles.size} 个最新开源词库并重建索引")
-                                    },
-                                    onFailure = { err ->
-                                        dictSyncProgress = null
-                                        showToast("词库更新失败：${err.message}")
-                                    },
-                                )
-                            }
-                        }
+                        app.dictSyncManager.startSync(
+                            mirrorPrefix = app.settingsStore.settings.value.updater.customMirrorPrefix,
+                            onComplete = ::showToast,
+                        )
                     },
                     onImportDict = { dictImportLauncher.launch(arrayOf("*/*")) },
                     onHotRedeploy = {
