@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">静墨输入法</string>
+    <string name="ime_service_name">静墨输入法 (SilentInk)</string>
+    <string name="subtype_zh_cn">静墨中文 · 零日志离线</string>
+    <string name="subtype_en_us">SilentInk EN / Code</string>
+</resources>

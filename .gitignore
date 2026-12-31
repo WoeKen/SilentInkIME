@@ -1,0 +1,32 @@
+# Android / Gradle
+*.iml
+.gradle/
+.idea/
+local.properties
+build/
+*/build/
+captures/
+.cxx/
+*/.cxx/
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# Downloaded All-in-One offline binary models & large dictionaries (fetched by scripts/fetch_offline_assets.py)
+app/src/main/assets/rime/
+app/src/main/assets/models/voice/
+app/src/main/assets/models/handwriting/
+engine-rime/src/main/jniLibs/
+engine-voice/libs/*.aar
+engine-voice/src/main/jniLibs/
+engine-handwriting/src/main/jniLibs/
+!app/src/main/assets/rime/.gitkeep
+!app/src/main/assets/models/voice/.gitkeep
+!app/src/main/assets/models/handwriting/.gitkeep
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

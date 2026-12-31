@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""
+SilentInk IME - Zero-Network, Zero-Log, Zero-Backup Privacy Auditor.
+
+Can be executed in two modes:
+  1. Static source & manifest audit:
+       python scripts/audit_apk.py --source-only
+  2. Full compiled APK audit (used in GitHub Actions CI gate):
+       python scripts/audit_apk.py --apk app/build/outputs/apk/release/app-release.apk
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parent.parent
+
+FORBIDDEN_PERMISSIONS = {
+    "android.permission.INTERNET",
+    "android.permission.ACCESS_NETWORK_STATE",
+    "android.permission.ACCESS_WIFI_STATE",
+    "android.permission.CHANGE_NETWORK_STATE",
+    "android.permission.CHANGE_WIFI_STATE",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.READ_CONTACTS",
+    "android.permission.READ_SMS",
+    "android.permission.READ_CALL_LOG",
+    "android.permission.READ_PHONE_STATE",
+    "com.google.android.gms.permission.AD_ID",
+}
+
+FORBIDDEN_SOURCE_PATTERNS = [
+    (re.compile(r"\bimport\s+android\.util\.Log\b"), "Forbidden android.util.Log import"),
+    (re.compile(r"\bandroid\.util\.Log\.[vdiwe]\s*\("), "Forbidden android.util.Log call"),
+    (re.compile(r"\bjava\.net\.(Socket|ServerSocket|HttpURLConnection|URL)\b"), "Forbidden java.net networking API"),
+    (re.compile(r"\bokhttp3\b"), "Forbidden OkHttp networking library"),
+    (re.compile(r"\bretrofit2\b"), "Forbidden Retrofit networking library"),
+    (re.compile(r"\bandroid\.webkit\.WebView\b"), "Forbidden WebView API"),
+    (re.compile(r"\bcom\.google\.firebase\b"), "Forbidden Firebase SDK"),
+    (re.compile(r"\bio\.sentry\b"), "Forbidden Sentry telemetry SDK"),
+    (re.compile(r"\bcom\.umeng\b"), "Forbidden Umeng analytics SDK"),
+]
+
+# Files allowed to reference permission string constants for self-audit UI
+AUDIT_SELF_ALLOWLIST = {
+    "PrivacySelfAudit.kt",
+}
+
+
+def audit_source_tree() -> list[str]:
+    errors: list[str] = []
+    source_exts = {".kt", ".java", ".cpp", ".h"}
+
+    for path in ROOT.rglob("*"):
+        if any(part in {"build", ".gradle", ".git", ".cxx", "third_party"} for part in path.parts):
+            continue
+        if path.suffix in source_exts and path.name not in AUDIT_SELF_ALLOWLIST:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for regex, msg in FORBIDDEN_SOURCE_PATTERNS:
+                if regex.search(text):
+                    errors.append(f"[SOURCE] {path.relative_to(ROOT)}: {msg}")
+
+    # Verify all AndroidManifest.xml files
+    android_ns = "{http://schemas.android.com/apk/res/android}"
+    tools_ns = "{http://schemas.android.com/tools}"
+
+    app_manifest = ROOT / "app" / "src" / "main" / "AndroidManifest.xml"
+    if not app_manifest.exists():
+        errors.append("[MANIFEST] Missing app/src/main/AndroidManifest.xml")
+    else:
+        tree = ET.parse(app_manifest)
+        root_el = tree.getroot()
+        app_el = root_el.find("application")
+        if app_el is None or app_el.attrib.get(f"{android_ns}allowBackup") != "false":
+            errors.append("[MANIFEST] app AndroidManifest.xml MUST set android:allowBackup=\"false\"")
+
+        removed_guards: set[str] = set()
+        for perm in root_el.findall("uses-permission"):
+            name = perm.attrib.get(f"{android_ns}name", "")
+            node_action = perm.attrib.get(f"{tools_ns}node", "")
+            if node_action == "remove":
+                removed_guards.add(name)
+            elif name in FORBIDDEN_PERMISSIONS:
+                errors.append(f"[MANIFEST] Forbidden permission declared: {name}")
+
+        if "android.permission.INTERNET" not in removed_guards:
+            errors.append("[MANIFEST] Missing tools:node=\"remove\" guard for android.permission.INTERNET")
+
+    # Ensure zero network libraries in Gradle files
+    for gradle_file in ROOT.rglob("*.gradle.kts"):
+        if "build" in gradle_file.parts:
+            continue
+        content = gradle_file.read_text(encoding="utf-8", errors="ignore")
+        for banned_dep in ("okhttp", "retrofit", "ktor-client", "firebase", "crashlytics", "sentry", "bugly"):
+            if banned_dep in content.lower():
+                errors.append(f"[GRADLE] Forbidden dependency keyword '{banned_dep}' in {gradle_file.relative_to(ROOT)}")
+
+    return errors
+
+
+def find_aapt2() -> str | None:
+    direct = shutil.which("aapt2")
+    if direct:
+        return direct
+    for env_var in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        import os
+        sdk = os.environ.get(env_var)
+        if sdk:
+            candidates = sorted(Path(sdk).glob("build-tools/*/aapt2*"), reverse=True)
+            if candidates:
+                return str(candidates[0])
+    return None
+
+
+def audit_apk(apk_path: Path) -> list[str]:
+    errors: list[str] = []
+    if not apk_path.exists():
+        return [f"[APK] File not found: {apk_path}"]
+
+    aapt2 = find_aapt2()
+    if not aapt2:
+        return ["[APK] aapt2 binary not found in PATH or ANDROID_HOME/build-tools"]
+
+    proc = subprocess.run(
+        [aapt2, "dump", "permissions", str(apk_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return [f"[APK] aapt2 dump permissions failed: {proc.stderr.strip()}"]
+
+    print("--- Compiled APK Declared Permissions ---")
+    print(proc.stdout.strip())
+    for line in proc.stdout.splitlines():
+        for perm in FORBIDDEN_PERMISSIONS:
+            if f"'{perm}'" in line or perm in line:
+                errors.append(f"[APK] Compiled APK declares forbidden permission: {perm}")
+
+    badging = subprocess.run(
+        [aapt2, "dump", "xmltree", str(apk_path), "--file", "AndroidManifest.xml"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if badging.returncode == 0:
+        if "android:allowBackup" in badging.stdout and "0xffffffff" in badging.stdout:
+            # Verify allowBackup is explicitly 0x0 (false)
+            if re.search(r"android:allowBackup\(.*?\)=\(type 0x12\)0x0", badging.stdout) is None:
+                errors.append("[APK] android:allowBackup is NOT false in compiled APK manifest!")
+
+    return errors
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="SilentInk IME Zero-Network / Zero-Log Auditor")
+    parser.add_argument("--source-only", action="store_true", help="Audit source code, manifests, and Gradle files")
+    parser.add_argument("--apk", type=Path, help="Path to compiled APK to inspect with aapt2")
+    args = parser.parse_args()
+
+    all_errors = audit_source_tree()
+    if args.apk is not None:
+        all_errors.extend(audit_apk(args.apk))
+
+    if all_errors:
+        print("\n[FAIL] SilentInk Privacy Audit FAILED:")
+        for err in all_errors:
+            print(f"  - {err}")
+        return 1
+
+    print("\n[PASS] SilentInk Privacy Audit PASSED: Zero network permissions, zero logs, zero cloud backup.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

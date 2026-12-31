@@ -1,0 +1,666 @@
+package io.silentink.ime.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.silentink.ime.handwriting.InkPoint
+import io.silentink.ime.handwriting.InkStroke
+import io.silentink.ime.privacy.ClipboardEntry
+import io.silentink.ime.rime.InputSchema
+import io.silentink.ime.voice.VoiceUiState
+
+@Composable
+fun ClipboardPanel(
+    entries: List<ClipboardEntry>,
+    palette: KeyboardPalette,
+    onAction: (KeyboardAction) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(216.dp)
+            .padding(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "纯内存剪贴板（零落盘 · 敏感密钥/代理链接自动过滤）",
+                color = palette.keySubText,
+                fontSize = 11.sp,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "粉碎全部",
+                    color = palette.dangerAccent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.clickable { onAction(KeyboardAction.ClipboardShredAll) },
+                )
+                Text(
+                    text = "返回",
+                    color = palette.accentKeyBackground,
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD)) },
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+
+        if (entries.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "剪贴板为空（或已随熄屏/超时自动销毁）",
+                    color = palette.keySubText,
+                    fontSize = 13.sp,
+                )
+            }
+        } else {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(entries, key = { it.id }) { entry ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.keyBackground)
+                            .clickable { onAction(KeyboardAction.ClipboardPaste(entry.text)) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = entry.text,
+                            color = palette.keyText,
+                            fontSize = 13.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.PushPin,
+                            contentDescription = "置顶",
+                            tint = if (entry.pinned) palette.accentKeyBackground else palette.keySubText,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clickable { onAction(KeyboardAction.ClipboardTogglePin(entry.id)) },
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = "删除",
+                            tint = palette.keySubText,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clickable { onAction(KeyboardAction.ClipboardDelete(entry.id)) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun EmojiAndSymbolsPanel(
+    startOnSymbols: Boolean,
+    palette: KeyboardPalette,
+    onAction: (KeyboardAction) -> Unit,
+) {
+    val tabs = listOf("Emoji", "颜文字", "中文标点", "英文符号", "数理箭头")
+    var selectedTab by remember { mutableIntStateOf(if (startOnSymbols) 2 else 0) }
+
+    val itemsByTab = remember {
+        listOf(
+            listOf(
+                "😀", "😂", "🥹", "😍", "🤔", "😎", "🥳", "😭", "👍", "👎",
+                "🙏", "🔥", "✨", "🎉", "❤️", "🔒", "🛡️", "🚀", "💻", "📱",
+                "⚡", "🌙", "☕", "🍵", "🎯", "📌", "✅", "❌", "⚠️", "👀",
+            ),
+            listOf(
+                "(・ω・)", "(≧▽≦)", "(╯°□°）╯︵ ┻━┻", "¯\\_(ツ)_/¯", "(T_T)",
+                "(¬_¬)", "(ง •̀_•́)ง", "(｡•̀ᴗ-)✧", "(つ´ω`)つ", "(*^▽^*)",
+                "QAQ", "Orz", "(●'◡'●)", "(づ￣ 3￣)づ", "(=^･ω･^=)",
+            ),
+            listOf(
+                "，", "。", "、", "？", "！", "：", "；", "“", "”", "‘",
+                "’", "（", "）", "【", "】", "《", "》", "——", "……", "·",
+                "～", "￥", "「", "」", "『", "』",
+            ),
+            listOf(
+                "!", "@", "#", "$", "%", "^", "&", "*", "(", ")",
+                "-", "_", "=", "+", "[", "]", "{", "}", "\\", "|",
+                ";", ":", "'", "\"", ",", ".", "<", ">", "/", "?", "~", "`",
+            ),
+            listOf(
+                "←", "→", "↑", "↓", "↔", "⇒", "⇔", "±", "×", "÷",
+                "≠", "≈", "≤", "≥", "∞", "√", "∑", "π", "°", "‰",
+                "§", "†", "‡", "•", "★", "☆", "✓", "✗",
+            ),
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(216.dp)
+            .padding(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEachIndexed { idx, label ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selectedTab == idx) palette.accentKeyBackground else palette.actionKeyBackground)
+                        .clickable { selectedTab = idx }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selectedTab == idx) palette.accentKeyText else palette.keyText,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.actionKeyBackground)
+                    .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD)) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text(text = "返回键盘", color = palette.keyText, fontSize = 12.sp)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+        val cols = if (selectedTab == 1) 3 else 7
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(cols),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            items(itemsByTab[selectedTab]) { item ->
+                Box(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.keyBackground)
+                        .clickable { onAction(KeyboardAction.CommitDirect(item)) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = item,
+                        color = palette.keyText,
+                        fontSize = if (selectedTab == 1) 11.sp else 17.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TextEditPanel(
+    selectingMode: Boolean,
+    palette: KeyboardPalette,
+    onAction: (KeyboardAction) -> Unit,
+) {
+    val radius = RoundedCornerShape(8.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(216.dp)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            EditActionTile("行首", palette, radius, Modifier.weight(1f)) {
+                onAction(KeyboardAction.TextEdit(EditCommand.HOME))
+            }
+            EditIconTile(Icons.Rounded.ArrowUpward, "上移", palette, radius, Modifier.weight(1f)) {
+                onAction(KeyboardAction.TextEdit(EditCommand.UP))
+            }
+            EditActionTile("行尾", palette, radius, Modifier.weight(1f)) {
+                onAction(KeyboardAction.TextEdit(EditCommand.END))
+            }
+            EditActionTile("全选", palette, radius, Modifier.weight(1f)) {
+                onAction(KeyboardAction.TextEdit(EditCommand.SELECT_ALL))
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            EditIconTile(Icons.Rounded.ArrowBack, "左移", palette, radius, Modifier.weight(1f)) {
+                onAction(KeyboardAction.TextEdit(EditCommand.LEFT))
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .clip(radius)
+                    .background(if (selectingMode) palette.accentKeyBackground else palette.actionKeyBackground)
+                    .clickable { onAction(KeyboardAction.TextEdit(EditCommand.TOGGLE_SELECT)) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (selectingMode) "选择中" else "选择",
+                    color = if (selectingMode) palette.accentKeyText else palette.keyText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            EditIconTile(Icons.Rounded.ArrowForward, "右移", palette, radius, Modifier.weight(1f)) {
+                onAction(KeyboardAction.TextEdit(EditCommand.RIGHT))
+            }
+            EditActionTile("复制", palette, radius, Modifier.weight(1f)) {
+                onAction(KeyboardAction.TextEdit(EditCommand.COPY))
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            EditActionTile("剪切", palette, radius, Modifier.weight(1f)) {
+                onAction(KeyboardAction.TextEdit(EditCommand.CUT))
+            }
+            EditIconTile(Icons.Rounded.ArrowDownward, "下移", palette, radius, Modifier.weight(1f)) {
+                onAction(KeyboardAction.TextEdit(EditCommand.DOWN))
+            }
+            EditActionTile("粘贴", palette, radius, Modifier.weight(1f)) {
+                onAction(KeyboardAction.TextEdit(EditCommand.PASTE))
+            }
+            EditActionTile("返回键盘", palette, radius, Modifier.weight(1f)) {
+                onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditActionTile(
+    label: String,
+    palette: KeyboardPalette,
+    radius: RoundedCornerShape,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clip(radius)
+            .background(palette.keyBackground)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text = label, color = palette.keyText, fontSize = 14.sp)
+    }
+}
+
+@Composable
+private fun EditIconTile(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    palette: KeyboardPalette,
+    radius: RoundedCornerShape,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clip(radius)
+            .background(palette.keyBackground)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(imageVector = icon, contentDescription = contentDescription, tint = palette.keyText)
+    }
+}
+
+@Composable
+fun OfflineVoicePanel(
+    voiceState: VoiceUiState,
+    palette: KeyboardPalette,
+    onAction: (KeyboardAction) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(216.dp)
+            .padding(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "纯离线端侧语音识别（sherpa-onnx · 音频零落盘）",
+                color = palette.incognitoBadgeFg,
+                fontSize = 11.sp,
+            )
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "关闭",
+                tint = palette.keySubText,
+                modifier = Modifier
+                    .size(22.dp)
+                    .clickable {
+                        onAction(KeyboardAction.VoiceCancel)
+                        onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
+                    },
+            )
+        }
+
+        val isListening = voiceState is VoiceUiState.Listening
+        val rms = (voiceState as? VoiceUiState.Listening)?.rmsLevel ?: 0f
+
+        Box(
+            modifier = Modifier
+                .size((78 + rms * 24).dp)
+                .clip(CircleShape)
+                .background(
+                    if (isListening) palette.dangerAccent
+                    else palette.accentKeyBackground,
+                )
+                .clickable {
+                    if (isListening) {
+                        onAction(KeyboardAction.VoiceStopAndRecognize)
+                    } else {
+                        onAction(KeyboardAction.VoiceStart)
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                contentDescription = "离线录音",
+                tint = palette.accentKeyText,
+                modifier = Modifier.size(34.dp),
+            )
+        }
+
+        val statusText = when (voiceState) {
+            is VoiceUiState.Idle -> "点击麦克风开始离线说话，再次点击立即本地转写"
+            is VoiceUiState.Listening -> "正在本地收音（纯内存缓冲）…点击停止识别"
+            is VoiceUiState.Decoding -> "端侧离线解码中，完成后立即粉碎音频内存…"
+            is VoiceUiState.Error -> voiceState.message
+        }
+        Text(
+            text = statusText,
+            color = if (voiceState is VoiceUiState.Error) palette.dangerAccent else palette.keySubText,
+            fontSize = 12.sp,
+        )
+    }
+}
+
+@Composable
+fun OfflineHandwritingPanel(
+    candidates: List<String>,
+    palette: KeyboardPalette,
+    onAction: (KeyboardAction) -> Unit,
+) {
+    val strokes = remember { mutableStateListOf<InkStroke>() }
+    var activeStrokePoints by remember { mutableStateOf<List<InkPoint>>(emptyList()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(216.dp)
+            .padding(6.dp),
+    ) {
+        // Candidate strip for recognized handwritten characters
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (candidates.isEmpty()) {
+                Text(
+                    text = "端侧离线手写区：请在下方书写生僻字或汉字（绝不落盘）",
+                    color = palette.keySubText,
+                    fontSize = 11.sp,
+                )
+            } else {
+                candidates.forEach { ch ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.keyBackground)
+                            .clickable {
+                                onAction(KeyboardAction.CommitDirect(ch))
+                                strokes.clear()
+                                activeStrokePoints = emptyList()
+                                onAction(KeyboardAction.HandwritingClear)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                    ) {
+                        Text(text = ch, color = palette.keyText, fontSize = 17.sp)
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // Drawing canvas
+            Box(
+                modifier = Modifier
+                    .weight(4f)
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.keyBackground)
+                    .border(1.dp, palette.keyBorder, RoundedCornerShape(10.dp))
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragStart = { start ->
+                                activeStrokePoints = listOf(InkPoint(start.x, start.y))
+                            },
+                            onDrag = { change, _ ->
+                                activeStrokePoints = activeStrokePoints + InkPoint(change.position.x, change.position.y)
+                            },
+                            onDragEnd = {
+                                if (activeStrokePoints.size >= 2) {
+                                    strokes.add(InkStroke(activeStrokePoints))
+                                    onAction(KeyboardAction.HandwritingRecognize(strokes.toList()))
+                                }
+                                activeStrokePoints = emptyList()
+                            },
+                        )
+                    },
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val all = strokes + if (activeStrokePoints.size > 1) listOf(InkStroke(activeStrokePoints)) else emptyList()
+                    all.forEach { stroke ->
+                        if (stroke.points.size > 1) {
+                            val path = Path().apply {
+                                moveTo(stroke.points.first().x, stroke.points.first().y)
+                                for (i in 1 until stroke.points.size) {
+                                    lineTo(stroke.points[i].x, stroke.points[i].y)
+                                }
+                            }
+                            drawPath(
+                                path = path,
+                                color = palette.accentKeyBackground,
+                                style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Right control column
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                EditActionTile("清空", palette, RoundedCornerShape(8.dp), Modifier.weight(1f)) {
+                    strokes.clear()
+                    activeStrokePoints = emptyList()
+                    onAction(KeyboardAction.HandwritingClear)
+                }
+                EditActionTile("退格", palette, RoundedCornerShape(8.dp), Modifier.weight(1f)) {
+                    onAction(KeyboardAction.Backspace)
+                }
+                EditActionTile("返回", palette, RoundedCornerShape(8.dp), Modifier.weight(1f)) {
+                    strokes.clear()
+                    onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun SchemaAndModePickerPanel(
+    currentSchema: InputSchema,
+    currentMode: KeyboardDisplayMode,
+    palette: KeyboardPalette,
+    onAction: (KeyboardAction) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(216.dp)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(text = "输入方案（零审查本地词库）", color = palette.keySubText, fontSize = 11.sp)
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(3),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            items(InputSchema.entries) { schema ->
+                val selected = schema == currentSchema
+                Box(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) palette.accentKeyBackground else palette.keyBackground)
+                        .clickable {
+                            onAction(KeyboardAction.SwitchSchema(schema))
+                            onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = schema.shortBadge,
+                        color = if (selected) palette.accentKeyText else palette.keyText,
+                        fontSize = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+
+        Text(text = "键盘形态（单手 / 悬浮 / 分离）", color = palette.keySubText, fontSize = 11.sp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            KeyboardDisplayMode.entries.forEach { mode ->
+                val selected = mode == currentMode
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) palette.accentKeyBackground else palette.actionKeyBackground)
+                        .clickable { onAction(KeyboardAction.SwitchDisplayMode(mode)) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = mode.displayName,
+                        color = if (selected) palette.accentKeyText else palette.keyText,
+                        fontSize = 12.sp,
+                    )
+                }
+            }
+        }
+    }
+}
