@@ -10,15 +10,24 @@ import io.silentink.ime.BuildConfig
 import io.silentink.ime.UpdateChannel
 import io.silentink.ime.UpdaterConfig
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
@@ -73,6 +82,185 @@ data class DownloadProgress(
         get() = if (totalBytes > 0L) (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
 }
 
+data class UpdateSessionState(
+    val isChecking: Boolean = false,
+    val checkResult: UpdateCheckResult? = null,
+    val downloadProgress: DownloadProgress? = null,
+    val activeDownloadTag: String? = null,
+    val readyApkFile: File? = null,
+    val readyApkTag: String? = null,
+    val cachedPartialBytes: Long = 0L,
+    val cachedPartialTag: String? = null,
+    val lastError: String? = null,
+)
+
+/**
+ * Application-scoped updater controller:
+ * - Survives MainActivity backgrounding, rotation, and Activity recreation without interrupting downloads.
+ * - Lazily initialized ONLY by MainActivity; never touched by SilentInkImeService.
+ * - Preserves partial downloads on disk for instant HTTP Range resume (断点续传).
+ */
+class UpdateSessionManager(private val appContext: Context) {
+
+    private val scope = CoroutineScope(
+        SupervisorJob() +
+            Dispatchers.IO +
+            CoroutineExceptionHandler { _, _ -> },
+    )
+
+    private val _state = MutableStateFlow(UpdateSessionState())
+    val state: StateFlow<UpdateSessionState> = _state.asStateFlow()
+
+    private var checkJob: Job? = null
+    private var downloadJob: Job? = null
+    @Volatile
+    private var hasAutoCheckedThisProcess: Boolean = false
+
+    fun autoCheckOnceIfEnabled(config: UpdaterConfig) {
+        if (!config.autoCheckOnOpen || hasAutoCheckedThisProcess) return
+        hasAutoCheckedThisProcess = true
+        checkForUpdate(config, onFeedback = null)
+    }
+
+    fun checkForUpdate(
+        config: UpdaterConfig,
+        onFeedback: ((String) -> Unit)? = null,
+    ) {
+        if (checkJob?.isActive == true) return
+        _state.update { it.copy(isChecking = true, lastError = null) }
+        checkJob = scope.launch {
+            val res = ReleaseUpdater.checkForUpdate(config)
+            var readyFile: File? = null
+            var readyTag: String? = null
+            var partialBytes = 0L
+            var partialTag: String? = null
+
+            if (res is UpdateCheckResult.Available) {
+                val tag = res.info.tagName
+                val existingReady = ReleaseUpdater.findReadyApkFile(appContext, tag)
+                if (existingReady != null) {
+                    readyFile = existingReady
+                    readyTag = tag
+                } else {
+                    val existingPart = ReleaseUpdater.findPartialApkBytes(appContext, tag)
+                    if (existingPart > 0L) {
+                        partialBytes = existingPart
+                        partialTag = tag
+                    }
+                }
+            }
+
+            _state.update { cur ->
+                cur.copy(
+                    isChecking = false,
+                    checkResult = res,
+                    readyApkFile = readyFile ?: cur.readyApkFile?.takeIf { it.exists() },
+                    readyApkTag = readyTag ?: cur.readyApkTag,
+                    cachedPartialBytes = partialBytes,
+                    cachedPartialTag = partialTag,
+                )
+            }
+
+            if (onFeedback != null) {
+                val msg = when (res) {
+                    is UpdateCheckResult.Available -> "发现新版本 ${res.info.tagName}"
+                    is UpdateCheckResult.UpToDate -> "当前已是最新 (${res.remoteTag})"
+                    is UpdateCheckResult.Error -> res.message
+                }
+                withContext(Dispatchers.Main) { onFeedback(msg) }
+            }
+        }
+    }
+
+    fun startOrResumeDownload(
+        release: UpdateReleaseInfo,
+        customMirrorPrefix: String,
+        onReadyToInstall: (File, UpdateReleaseInfo) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        if (downloadJob?.isActive == true) return
+        val existingPart = ReleaseUpdater.findPartialApkBytes(appContext, release.tagName)
+        _state.update {
+            it.copy(
+                activeDownloadTag = release.tagName,
+                downloadProgress = DownloadProgress(
+                    downloadedBytes = existingPart,
+                    totalBytes = release.apkSizeBytes,
+                    phaseLabel = if (existingPart > 0L) "正在断点续传…" else "正在准备下载…",
+                ),
+                lastError = null,
+            )
+        }
+
+        downloadJob = scope.launch {
+            val result = ReleaseUpdater.downloadAndVerifyApk(
+                context = appContext,
+                release = release,
+                customMirrorPrefix = customMirrorPrefix,
+                onProgress = { progress ->
+                    _state.update { it.copy(downloadProgress = progress) }
+                },
+            )
+            result.fold(
+                onSuccess = { apkFile ->
+                    _state.update {
+                        it.copy(
+                            downloadProgress = null,
+                            activeDownloadTag = null,
+                            readyApkFile = apkFile,
+                            readyApkTag = release.tagName,
+                            cachedPartialBytes = 0L,
+                            cachedPartialTag = null,
+                            lastError = null,
+                        )
+                    }
+                    withContext(Dispatchers.Main) {
+                        onReadyToInstall(apkFile, release)
+                    }
+                },
+                onFailure = { err ->
+                    val remainingPart = ReleaseUpdater.findPartialApkBytes(appContext, release.tagName)
+                    val msg = err.message ?: "下载失败"
+                    _state.update {
+                        it.copy(
+                            downloadProgress = null,
+                            activeDownloadTag = null,
+                            cachedPartialBytes = remainingPart,
+                            cachedPartialTag = if (remainingPart > 0L) release.tagName else null,
+                            lastError = msg,
+                        )
+                    }
+                    withContext(Dispatchers.Main) {
+                        onError(msg)
+                    }
+                },
+            )
+        }
+    }
+
+    fun pauseOrCancelDownload(deletePartial: Boolean = false) {
+        val activeTag = _state.value.activeDownloadTag
+        downloadJob?.cancel()
+        downloadJob = null
+        if (deletePartial && activeTag != null) {
+            ReleaseUpdater.deletePartialApk(appContext, activeTag)
+        }
+        val keptBytes = if (!deletePartial && activeTag != null) {
+            ReleaseUpdater.findPartialApkBytes(appContext, activeTag)
+        } else {
+            0L
+        }
+        _state.update {
+            it.copy(
+                downloadProgress = null,
+                activeDownloadTag = null,
+                cachedPartialBytes = keptBytes,
+                cachedPartialTag = if (keptBytes > 0L) activeTag else null,
+            )
+        }
+    }
+}
+
 /**
  * Isolated, zero-telemetry in-app updater strictly scoped to WoeKen/SilentInkIME GitHub Releases.
  *
@@ -80,6 +268,7 @@ data class DownloadProgress(
  * - Instantiated ONLY from MainActivity (companion settings UI); NEVER used by SilentInkImeService.
  * - HTTPS-only (cleartext HTTP rejected at both code level and AndroidManifest usesCleartextTraffic=false).
  * - Sends zero device identifiers, cookies, or typing data.
+ * - Supports HTTP Range resumable downloads (206 Partial Content) so backgrounding or network drops never restart from 0%.
  * - Enforces SHA-256 verification against SHA256SUMS.txt from the same release before launching installer.
  * - Android PackageInstaller additionally verifies cryptographic 4096-bit RSA signature match.
  */
@@ -97,6 +286,20 @@ object ReleaseUpdater {
 
     private val json = Json {
         ignoreUnknownKeys = true
+    }
+
+    fun findReadyApkFile(context: Context, tagName: String): File? {
+        val file = finalApkFileForTag(context, tagName)
+        return file.takeIf { it.exists() && it.length() > 1_000_000L }
+    }
+
+    fun findPartialApkBytes(context: Context, tagName: String): Long {
+        val file = partApkFileForTag(context, tagName)
+        return if (file.exists()) file.length() else 0L
+    }
+
+    fun deletePartialApk(context: Context, tagName: String) {
+        runCatching { partApkFileForTag(context, tagName).delete() }
     }
 
     suspend fun checkForUpdate(
@@ -163,17 +366,22 @@ object ReleaseUpdater {
         onProgress: (DownloadProgress) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // Clean stale update files so cache never grows unbounded
-        updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
+        val partFile = partApkFileForTag(context, release.tagName)
+        val finalFile = finalApkFileForTag(context, release.tagName)
 
-        val partFile = File(updatesDir, "silentink_update.apk.part")
-        val finalFile = File(updatesDir, "silentink_update.apk")
+        // Clean up ONLY files belonging to older/different tags; preserve current tag for resume/reuse!
+        updatesDir.listFiles()?.forEach { f ->
+            if (f.name != partFile.name && f.name != finalFile.name) {
+                runCatching { f.delete() }
+            }
+        }
 
         try {
-            // 1. Fetch expected SHA-256 from official release SHA256SUMS.txt (prefer direct GitHub)
+            // 1. Fetch expected SHA-256 from official release SHA256SUMS.txt
             var expectedSha256: String? = null
             if (!release.checksumUrl.isNullOrBlank()) {
-                onProgress(DownloadProgress(0L, release.apkSizeBytes, "正在获取 SHA-256 校验文件…"))
+                val existingNow = if (finalFile.exists()) finalFile.length() else partFile.length()
+                onProgress(DownloadProgress(existingNow, release.apkSizeBytes, "正在获取 SHA-256 校验文件…"))
                 val checksumText = runCatching {
                     fetchTextWithOptionalMirror(release.checksumUrl, customMirrorPrefix, allowMirrorFallback = true)
                 }.getOrNull()
@@ -182,63 +390,102 @@ object ReleaseUpdater {
                 }
             }
 
-            // 2. Build validated HTTPS download URL (direct or user-specified HTTPS mirror)
-            val downloadUrl = applyMirrorPrefix(release.apkDownloadUrl, customMirrorPrefix)
-            onProgress(DownloadProgress(0L, release.apkSizeBytes, "正在连接下载服务器…"))
-
-            val conn = openHttpsWithRedirects(downloadUrl, maxRedirects = 6)
-            try {
-                val totalBytes = conn.contentLengthLong.takeIf { it > 0L } ?: release.apkSizeBytes
-                val digest = MessageDigest.getInstance("SHA-256")
-                var downloaded = 0L
-                var lastReportTime = 0L
-
-                conn.inputStream.use { input ->
-                    FileOutputStream(partFile).use { output ->
-                        val buffer = ByteArray(BUFFER_BYTES)
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            digest.update(buffer, 0, read)
-                            downloaded += read
-
-                            val now = System.currentTimeMillis()
-                            if (now - lastReportTime >= 150L || downloaded == totalBytes) {
-                                lastReportTime = now
-                                onProgress(DownloadProgress(downloaded, totalBytes, "正在下载安装包…"))
-                            }
-                        }
-                        output.flush()
-                    }
+            // 2. If already downloaded & matches SHA-256, reuse immediately (0 bytes network!)
+            if (finalFile.exists() && finalFile.length() > 1_000_000L) {
+                onProgress(DownloadProgress(finalFile.length(), finalFile.length(), "检测到本地缓存，正在复核 SHA-256…"))
+                val cachedHash = computeFileSha256(finalFile)
+                if (expectedSha256 == null || cachedHash.equals(expectedSha256, ignoreCase = true)) {
+                    onProgress(DownloadProgress(finalFile.length(), finalFile.length(), "校验通过，准备安装"))
+                    return@withContext Result.success(finalFile)
+                } else {
+                    runCatching { finalFile.delete() }
                 }
-
-                // 3. Enforce SHA-256 integrity verification
-                onProgress(DownloadProgress(downloaded, totalBytes, "正在核验 SHA-256 完整性…"))
-                val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
-                if (expectedSha256 != null && !actualSha256.equals(expectedSha256, ignoreCase = true)) {
-                    partFile.delete()
-                    return@withContext Result.failure(
-                        SecurityException("SHA-256 校验不匹配，已自动删除异常文件以防篡改"),
-                    )
-                }
-
-                if (!partFile.renameTo(finalFile)) {
-                    partFile.copyTo(finalFile, overwrite = true)
-                    partFile.delete()
-                }
-
-                onProgress(DownloadProgress(downloaded, totalBytes, "校验通过，准备安装"))
-                Result.success(finalFile)
-            } finally {
-                conn.disconnect()
             }
+
+            // 3. Build validated HTTPS download URL and attempt HTTP Range resume if .part exists
+            val downloadUrl = applyMirrorPrefix(release.apkDownloadUrl, customMirrorPrefix)
+            var existingBytes = if (partFile.exists()) partFile.length() else 0L
+            if (release.apkSizeBytes > 0L && existingBytes > release.apkSizeBytes) {
+                // Stale oversized part file -> reset cleanly
+                runCatching { partFile.delete() }
+                existingBytes = 0L
+            }
+
+            val needNetworkDownload = !(release.apkSizeBytes > 0L && existingBytes == release.apkSizeBytes)
+            if (needNetworkDownload) {
+                onProgress(
+                    DownloadProgress(
+                        downloadedBytes = existingBytes,
+                        totalBytes = release.apkSizeBytes,
+                        phaseLabel = if (existingBytes > 0L) "正在断点续传连接…" else "正在连接下载服务器…",
+                    ),
+                )
+
+                val (conn, isPartialResume) = openHttpsForDownload(downloadUrl, resumeFromBytes = existingBytes, maxRedirects = 6)
+                try {
+                    val startOffset = if (isPartialResume) existingBytes else 0L
+                    val contentRangeTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"))
+                    val totalBytes = contentRangeTotal
+                        ?: (conn.contentLengthLong.takeIf { it > 0L }?.let { startOffset + it })
+                        ?: release.apkSizeBytes
+
+                    var downloaded = startOffset
+                    var lastReportTime = 0L
+
+                    conn.inputStream.use { input ->
+                        FileOutputStream(partFile, isPartialResume).use { output ->
+                            val buffer = ByteArray(BUFFER_BYTES)
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportTime >= 150L || downloaded == totalBytes) {
+                                    lastReportTime = now
+                                    onProgress(
+                                        DownloadProgress(
+                                            downloadedBytes = downloaded,
+                                            totalBytes = totalBytes,
+                                            phaseLabel = if (isPartialResume) "断点续传中（切后台不中断）…" else "下载中（切后台不中断）…",
+                                        ),
+                                    )
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            }
+
+            // 4. Streaming SHA-256 integrity verification on the complete downloaded file
+            val fileLen = partFile.length()
+            onProgress(DownloadProgress(fileLen, fileLen, "正在核验 SHA-256 完整性…"))
+            val actualSha256 = computeFileSha256(partFile)
+            if (expectedSha256 != null && !actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                runCatching { partFile.delete() }
+                return@withContext Result.failure(
+                    SecurityException("SHA-256 校验不匹配，已自动删除异常文件以防篡改"),
+                )
+            }
+
+            if (finalFile.exists()) runCatching { finalFile.delete() }
+            if (!partFile.renameTo(finalFile)) {
+                partFile.copyTo(finalFile, overwrite = true)
+                runCatching { partFile.delete() }
+            }
+
+            onProgress(DownloadProgress(fileLen, fileLen, "校验通过，准备安装"))
+            Result.success(finalFile)
         } catch (ce: CancellationException) {
-            runCatching { partFile.delete() }
+            // Preserve partFile so resuming later picks up right where it paused!
             throw ce
         } catch (e: Throwable) {
-            runCatching { partFile.delete() }
+            // Preserve partFile on network drop so user can tap "继续断点续传" instead of restarting from 0%!
             Result.failure(IllegalStateException(friendlyNetworkError(e), e))
         }
     }
@@ -273,6 +520,18 @@ object ReleaseUpdater {
     }
 
     // ---- Pure deterministic helpers (unit tested) ----
+
+    internal fun sanitizeTagForFileName(tagName: String): String {
+        val safe = tagName.trim().replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        return safe.ifEmpty { "latest" }
+    }
+
+    internal fun parseContentRangeTotal(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        val slash = header.lastIndexOf('/')
+        if (slash < 0 || slash + 1 >= header.length) return null
+        return header.substring(slash + 1).trim().toLongOrNull()?.takeIf { it > 0L }
+    }
 
     internal fun cleanVersion(raw: String): String {
         return raw.trim()
@@ -329,6 +588,30 @@ object ReleaseUpdater {
         return null
     }
 
+    private fun partApkFileForTag(context: Context, tagName: String): File {
+        val safeTag = sanitizeTagForFileName(tagName)
+        return File(File(context.cacheDir, "updates"), "silentink_$safeTag.apk.part")
+    }
+
+    private fun finalApkFileForTag(context: Context, tagName: String): File {
+        val safeTag = sanitizeTagForFileName(tagName)
+        return File(File(context.cacheDir, "updates"), "silentink_$safeTag.apk")
+    }
+
+    private suspend fun computeFileSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(BUFFER_BYTES)
+        FileInputStream(file).use { fis ->
+            while (true) {
+                coroutineContext.ensureActive()
+                val n = fis.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
     private fun parseVersionParts(version: String): List<Int> {
         return version.split('.').mapNotNull { it.toIntOrNull() }
     }
@@ -347,7 +630,7 @@ object ReleaseUpdater {
     }
 
     private fun fetchHttpsText(httpsUrl: String): String {
-        val conn = openHttpsWithRedirects(httpsUrl, maxRedirects = 4)
+        val (conn, _) = openHttpsForDownload(httpsUrl, resumeFromBytes = 0L, maxRedirects = 4)
         return try {
             conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         } finally {
@@ -355,8 +638,13 @@ object ReleaseUpdater {
         }
     }
 
-    private fun openHttpsWithRedirects(initialUrl: String, maxRedirects: Int): HttpsURLConnection {
+    private fun openHttpsForDownload(
+        initialUrl: String,
+        resumeFromBytes: Long,
+        maxRedirects: Int,
+    ): Pair<HttpsURLConnection, Boolean> {
         var currentUrl = initialUrl
+        var wantRange = resumeFromBytes > 0L
         repeat(maxRedirects + 1) {
             require(currentUrl.startsWith("https://")) { "拒绝非 HTTPS 重定向连接" }
             val conn = (URL(currentUrl).openConnection() as? HttpsURLConnection)
@@ -367,19 +655,30 @@ object ReleaseUpdater {
             conn.readTimeout = READ_TIMEOUT_MS
             conn.setRequestProperty("User-Agent", USER_AGENT)
             conn.setRequestProperty("Accept", "application/vnd.github+json, application/octet-stream, text/plain")
+            if (wantRange) {
+                conn.setRequestProperty("Range", "bytes=$resumeFromBytes-")
+            }
             conn.useCaches = false
 
             val code = conn.responseCode
-            if (code in 301..308 && code != 304) {
-                val loc = conn.getHeaderField("Location")
-                conn.disconnect()
-                if (loc.isNullOrBlank()) throw IllegalStateException("重定向缺少目标地址 (HTTP $code)")
-                currentUrl = if (loc.startsWith("https://")) loc else URL(URL(currentUrl), loc).toString()
-            } else if (code in 200..299) {
-                return conn
-            } else {
-                conn.disconnect()
-                throw IllegalStateException("服务器返回 HTTP $code")
+            when {
+                code in 301..308 && code != 304 -> {
+                    val loc = conn.getHeaderField("Location")
+                    conn.disconnect()
+                    if (loc.isNullOrBlank()) throw IllegalStateException("重定向缺少目标地址 (HTTP $code)")
+                    currentUrl = if (loc.startsWith("https://")) loc else URL(URL(currentUrl), loc).toString()
+                }
+                code == 206 -> return conn to true
+                code in 200..299 -> return conn to false
+                code == 416 && wantRange -> {
+                    // Range out of bounds -> retry clean full download
+                    conn.disconnect()
+                    wantRange = false
+                }
+                else -> {
+                    conn.disconnect()
+                    throw IllegalStateException("服务器返回 HTTP $code")
+                }
             }
         }
         throw IllegalStateException("重定向次数过多")
@@ -394,8 +693,8 @@ object ReleaseUpdater {
             msg.contains("Unable to resolve host", ignoreCase = true) ||
                 msg.contains("timeout", ignoreCase = true) ||
                 msg.contains("failed to connect", ignoreCase = true) ->
-                "连接 GitHub 超时（请确认手机代理已开启，或在下方填写 HTTPS 镜像加速前缀）"
-            else -> "网络请求失败：${msg.ifBlank { e.javaClass.simpleName }}"
+                "连接 GitHub 超时（已保留断点进度，点「继续断点续传」无需重下）"
+            else -> "网络请求中断（已保留断点进度）：${msg.ifBlank { e.javaClass.simpleName }}"
         }
     }
 }

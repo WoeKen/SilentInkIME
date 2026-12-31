@@ -6,6 +6,7 @@ import io.silentink.ime.handwriting.OfflineHandwritingEngine
 import io.silentink.ime.privacy.EncryptedVault
 import io.silentink.ime.privacy.ZeroLogClipboardManager
 import io.silentink.ime.rime.RimeEngine
+import io.silentink.ime.updater.UpdateSessionManager
 import io.silentink.ime.voice.OfflineVoiceEngine
 
 /**
@@ -28,6 +29,9 @@ class SilentInkApplication : Application() {
         private set
     lateinit var handwritingEngine: OfflineHandwritingEngine
         private set
+
+    /** Lazily created ONLY when MainActivity opens; never touched by SilentInkImeService. */
+    val updateManager: UpdateSessionManager by lazy { UpdateSessionManager(applicationContext) }
 
     override fun onCreate() {
         super.onCreate()

@@ -779,8 +779,12 @@ internal fun AppUpdateSubScreen(
     isChecking: Boolean,
     downloadProgress: DownloadProgress?,
     downloadedApkFile: File?,
+    downloadedApkTag: String?,
+    cachedPartialBytes: Long,
+    cachedPartialTag: String?,
     onCheckNow: () -> Unit,
     onStartDownload: (UpdateReleaseInfo) -> Unit,
+    onPauseDownload: () -> Unit,
     onCancelDownload: () -> Unit,
     onInstallReadyApk: (File, UpdateReleaseInfo?) -> Unit,
     onUpdateConfig: ((UpdaterConfig) -> UpdaterConfig) -> Unit,
@@ -868,14 +872,22 @@ internal fun AppUpdateSubScreen(
                             )
                         }
                     }
-                    OutlinedButton(
-                        onClick = onCancelDownload,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("取消下载")
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FilledTonalButton(
+                            onClick = onPauseDownload,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("暂停（保留进度）")
+                        }
+                        OutlinedButton(
+                            onClick = onCancelDownload,
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Text("取消")
+                        }
                     }
-                } else if (downloadedApkFile != null && downloadedApkFile.exists()) {
+                } else if (downloadedApkFile != null && downloadedApkFile.exists() && downloadedApkTag == available.tagName) {
                     Button(
                         onClick = { onInstallReadyApk(downloadedApkFile, available) },
                         shape = RoundedCornerShape(14.dp),
@@ -886,6 +898,7 @@ internal fun AppUpdateSubScreen(
                         Text("立即安装已校验安装包 (${available.tagName})")
                     }
                 } else {
+                    val hasPartial = cachedPartialBytes > 0L && cachedPartialTag == available.tagName
                     Button(
                         onClick = { onStartDownload(available) },
                         shape = RoundedCornerShape(14.dp),
@@ -895,7 +908,10 @@ internal fun AppUpdateSubScreen(
                     ) {
                         Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("一键下载并校验安装 ${available.tagName}")
+                        Text(
+                            if (hasPartial) "继续断点续传（已下 ${formatMb(cachedPartialBytes)}）"
+                            else "一键下载并校验安装 ${available.tagName}",
+                        )
                     }
                 }
             }

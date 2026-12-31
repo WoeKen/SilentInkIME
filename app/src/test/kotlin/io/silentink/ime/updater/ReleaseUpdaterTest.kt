@@ -61,4 +61,13 @@ class ReleaseUpdaterTest {
         )
         assertNull(ReleaseUpdater.parseSha256ForFile(sample, "missing.apk"))
     }
+
+    @Test
+    fun `resumable download helpers sanitize tags and parse Content-Range`() {
+        assertEquals("v1.5.2", ReleaseUpdater.sanitizeTagForFileName("v1.5.2"))
+        assertEquals("v1.5.2_rc_1", ReleaseUpdater.sanitizeTagForFileName("v1.5.2/rc:1"))
+        assertEquals(288571036L, ReleaseUpdater.parseContentRangeTotal("bytes 104857600-288571035/288571036"))
+        assertNull(ReleaseUpdater.parseContentRangeTotal("bytes 0-100/*"))
+        assertNull(ReleaseUpdater.parseContentRangeTotal(null))
+    }
 }

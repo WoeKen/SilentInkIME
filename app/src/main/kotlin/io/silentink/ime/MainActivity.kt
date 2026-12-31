@@ -86,11 +86,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.silentink.ime.privacy.DataShredder
 import io.silentink.ime.privacy.PrivacySelfAudit
-import io.silentink.ime.updater.DownloadProgress
 import io.silentink.ime.updater.ReleaseUpdater
 import io.silentink.ime.updater.UpdateCheckResult
 import io.silentink.ime.updater.UpdateReleaseInfo
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -139,15 +137,11 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
     val settings by app.settingsStore.settings.collectAsState()
     val clipboardEntries by app.clipboardManager.entries.collectAsState()
     val loadedWordCount by app.rimeEngine.loadedWordCount.collectAsState()
+    val updateState by app.updateManager.state.collectAsState()
 
     var route by remember { mutableStateOf(SettingsRoute.HOME) }
     var auditTick by remember { mutableIntStateOf(0) }
     var backupPassphrase by remember { mutableStateOf("") }
-    var updateCheckResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
-    var isCheckingUpdate by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableStateOf<DownloadProgress?>(null) }
-    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     fun showToast(msg: String) {
@@ -157,27 +151,9 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
         }
     }
 
-    fun triggerUpdateCheck(manual: Boolean, overrideConfig: UpdaterConfig? = null) {
-        if (isCheckingUpdate) return
-        val cfg = overrideConfig ?: app.settingsStore.settings.value.updater
-        isCheckingUpdate = true
-        scope.launch {
-            val res = ReleaseUpdater.checkForUpdate(cfg)
-            updateCheckResult = res
-            isCheckingUpdate = false
-            if (manual) {
-                when (res) {
-                    is UpdateCheckResult.Available -> showToast("发现新版本 ${res.info.tagName}")
-                    is UpdateCheckResult.UpToDate -> showToast("当前已是最新 (${res.remoteTag})")
-                    is UpdateCheckResult.Error -> showToast(res.message)
-                }
-            }
-        }
-    }
-
     fun installDownloadedApk(file: File, release: UpdateReleaseInfo?) {
         if (!ReleaseUpdater.canRequestPackageInstalls(context)) {
-            showToast("请允许「静墨输入法」安装应用，授权后返回再点安装")
+            showToast("请允许「静墨输入法」安装应用，授权后返回再点安装（无需重新下载）")
             runCatching { context.startActivity(ReleaseUpdater.createInstallPermissionIntent(context)) }
             return
         }
@@ -191,36 +167,8 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
         }
     }
 
-    fun startUpdateDownload(release: UpdateReleaseInfo) {
-        if (downloadJob?.isActive == true) return
-        downloadedApkFile = null
-        downloadProgress = DownloadProgress(0L, release.apkSizeBytes, "正在准备下载…")
-        val mirror = app.settingsStore.settings.value.updater.customMirrorPrefix
-        downloadJob = scope.launch {
-            val result = ReleaseUpdater.downloadAndVerifyApk(
-                context = context,
-                release = release,
-                customMirrorPrefix = mirror,
-                onProgress = { progress -> downloadProgress = progress },
-            )
-            downloadProgress = null
-            result.fold(
-                onSuccess = { apkFile ->
-                    downloadedApkFile = apkFile
-                    showToast("SHA-256 校验通过，正在调起安装器")
-                    installDownloadedApk(apkFile, release)
-                },
-                onFailure = { err ->
-                    showToast(err.message ?: "下载失败")
-                },
-            )
-        }
-    }
-
     LaunchedEffect(Unit) {
-        if (settings.updater.autoCheckOnOpen) {
-            triggerUpdateCheck(manual = false)
-        }
+        app.updateManager.autoCheckOnceIfEnabled(app.settingsStore.settings.value.updater)
     }
 
     BackHandler(enabled = route != SettingsRoute.HOME) {
@@ -353,8 +301,10 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
                     auditReport = auditReport,
                     settings = settings,
                     loadedWordCount = loadedWordCount,
-                    updateCheckResult = updateCheckResult,
-                    isCheckingUpdate = isCheckingUpdate,
+                    updateCheckResult = updateState.checkResult,
+                    isCheckingUpdate = updateState.isChecking,
+                    isDownloadingUpdate = updateState.downloadProgress != null,
+                    downloadFraction = updateState.downloadProgress?.fraction ?: 0f,
                     onEnableIme = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
                     onPickIme = { context.getSystemService(InputMethodManager::class.java)?.showInputMethodPicker() },
                     onNavigate = { route = it },
@@ -439,25 +389,41 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
 
                 SettingsRoute.APP_UPDATE -> AppUpdateSubScreen(
                     updaterConfig = settings.updater,
-                    checkResult = updateCheckResult,
-                    isChecking = isCheckingUpdate,
-                    downloadProgress = downloadProgress,
-                    downloadedApkFile = downloadedApkFile,
-                    onCheckNow = { triggerUpdateCheck(manual = true) },
-                    onStartDownload = { info -> startUpdateDownload(info) },
+                    checkResult = updateState.checkResult,
+                    isChecking = updateState.isChecking,
+                    downloadProgress = updateState.downloadProgress,
+                    downloadedApkFile = updateState.readyApkFile,
+                    downloadedApkTag = updateState.readyApkTag,
+                    cachedPartialBytes = updateState.cachedPartialBytes,
+                    cachedPartialTag = updateState.cachedPartialTag,
+                    onCheckNow = {
+                        app.updateManager.checkForUpdate(app.settingsStore.settings.value.updater, onFeedback = ::showToast)
+                    },
+                    onStartDownload = { info ->
+                        app.updateManager.startOrResumeDownload(
+                            release = info,
+                            customMirrorPrefix = app.settingsStore.settings.value.updater.customMirrorPrefix,
+                            onReadyToInstall = { apkFile, rel ->
+                                showToast("SHA-256 校验通过，正在调起安装器")
+                                installDownloadedApk(apkFile, rel)
+                            },
+                            onError = ::showToast,
+                        )
+                    },
+                    onPauseDownload = {
+                        app.updateManager.pauseOrCancelDownload(deletePartial = false)
+                        showToast("已暂停下载，已保留断点进度")
+                    },
                     onCancelDownload = {
-                        downloadJob?.cancel()
-                        downloadJob = null
-                        downloadProgress = null
-                        showToast("已取消下载")
+                        app.updateManager.pauseOrCancelDownload(deletePartial = true)
+                        showToast("已取消下载并清理临时文件")
                     },
                     onInstallReadyApk = { file, info -> installDownloadedApk(file, info) },
                     onUpdateConfig = { updater ->
                         val nextCfg = updater(app.settingsStore.settings.value.updater)
                         app.settingsStore.update { it.copy(updater = nextCfg) }
                         if (nextCfg.channel != settings.updater.channel) {
-                            downloadedApkFile = null
-                            triggerUpdateCheck(manual = true, overrideConfig = nextCfg)
+                            app.updateManager.checkForUpdate(nextCfg, onFeedback = ::showToast)
                         }
                     },
                     onShowToast = ::showToast,
@@ -475,6 +441,8 @@ private fun HomeHubScreen(
     loadedWordCount: Int,
     updateCheckResult: UpdateCheckResult?,
     isCheckingUpdate: Boolean,
+    isDownloadingUpdate: Boolean,
+    downloadFraction: Float,
     onEnableIme: () -> Unit,
     onPickIme: () -> Unit,
     onNavigate: (SettingsRoute) -> Unit,
@@ -682,6 +650,7 @@ private fun HomeHubScreen(
             )
             CleanInsetDivider()
             val updateSubtitle = when {
+                isDownloadingUpdate -> "正在后台下载更新 ${(downloadFraction * 100).toInt()}% · 点此查看"
                 isCheckingUpdate -> "正在检查 GitHub 新版本…"
                 availableUpdate != null -> "发现新版本 ${availableUpdate.tagName} · 点此一键升级"
                 updateCheckResult is UpdateCheckResult.UpToDate -> "已是最新 v$currentCleanVersion · ${settings.updater.channel.displayName}"
