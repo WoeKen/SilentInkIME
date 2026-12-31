@@ -437,15 +437,25 @@ fun OfflineVoicePanel(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
+        val listeningState = voiceState as? VoiceUiState.Listening
+        val isListening = listeningState != null
+        val rms = listeningState?.rmsLevel ?: 0f
+        val engineBadge = when (voiceState) {
+            is VoiceUiState.Listening -> voiceState.engineBadge
+            is VoiceUiState.Decoding -> voiceState.engineBadge
+            else -> "智能语音识别"
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "纯离线端侧语音识别（sherpa-onnx · 音频零落盘）",
+                text = "$engineBadge · 音频零落盘",
                 color = palette.incognitoBadgeFg,
                 fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
             )
             Icon(
                 imageVector = Icons.Rounded.Close,
@@ -460,12 +470,22 @@ fun OfflineVoicePanel(
             )
         }
 
-        val isListening = voiceState is VoiceUiState.Listening
-        val rms = (voiceState as? VoiceUiState.Listening)?.rmsLevel ?: 0f
+        // Real-time streaming partial transcript preview (word-by-word as you speak!)
+        val partial = listeningState?.partialText.orEmpty()
+        if (partial.isNotEmpty()) {
+            Text(
+                text = partial,
+                color = palette.keyText,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
 
         Box(
             modifier = Modifier
-                .size((78 + rms * 24).dp)
+                .size((72 + rms * 22).dp)
                 .clip(CircleShape)
                 .background(
                     if (isListening) palette.dangerAccent
@@ -482,20 +502,20 @@ fun OfflineVoicePanel(
         ) {
             Icon(
                 imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                contentDescription = "离线录音",
+                contentDescription = "语音输入",
                 tint = palette.accentKeyText,
-                modifier = Modifier.size(34.dp),
+                modifier = Modifier.size(32.dp),
             )
         }
 
         val statusText = when (voiceState) {
-            is VoiceUiState.Idle -> "点击麦克风立即说话，说完停顿 1 秒自动识别上屏"
+            is VoiceUiState.Idle -> "点击麦克风立即说话，说完停顿自动上屏"
             is VoiceUiState.Listening -> if (voiceState.isModelReady) {
-                "正在收音…说完停顿 1 秒自动上屏，或点击立即识别"
+                "正在收音…说完自动识别上屏，或点击立即结束"
             } else {
-                "正在收音（首次后台预热模型中，可继续说话）…"
+                "正在收音（首次预热离线模型中，可继续说话）…"
             }
-            is VoiceUiState.Decoding -> "端侧多核高速识别中，完成后立即粉碎音频内存…"
+            is VoiceUiState.Decoding -> voiceState.engineBadge
             is VoiceUiState.Error -> voiceState.message
         }
         Text(

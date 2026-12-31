@@ -398,7 +398,14 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
 
                 SettingsRoute.OFFLINE_ENGINES -> OfflineEnginesSubScreen(
                     app = app,
+                    settings = settings,
                     loadedWordCount = loadedWordCount,
+                    onUpdateVoiceConfig = { updater ->
+                        app.settingsStore.update { s ->
+                            s.copy(privacy = s.privacy.copy(voiceConfig = updater(s.privacy.voiceConfig)))
+                        }
+                        showToast("语音引擎配置已加密保存")
+                    },
                     onRequestMic = { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                 )
 
@@ -659,8 +666,8 @@ private fun HomeHubScreen(
                 icon = Icons.Rounded.Memory,
                 iconBg = MaterialTheme.colorScheme.secondaryContainer,
                 iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                title = "端侧离线引擎",
-                subtitle = "SenseVoice 零拷贝语音 · 17万汉字笔顺手写",
+                title = "语音与手写引擎",
+                subtitle = "语音：${settings.privacy.voiceConfig.mode.displayName} · 离线手写就绪",
                 onClick = { onNavigate(SettingsRoute.OFFLINE_ENGINES) },
             )
             CleanInsetDivider()

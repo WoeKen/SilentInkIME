@@ -69,5 +69,24 @@ class PrivacyFenceTest {
             forceIncognito = true,
         )
         assertFalse(customCfg.canUseCloudCandidate(customPolicy))
+        assertFalse("Cloud voice MUST be blocked in custom isolated app", customCfg.canUseCloudVoice(customPolicy))
+
+        // Cloud voice fence verification
+        assertTrue("Cloud voice allowed in everyday non-incognito app", dailyCloudConfig.canUseCloudVoice(everydayField))
+        assertFalse("Cloud voice blocked in incognito", dailyCloudConfig.copy(incognitoMode = true).canUseCloudVoice(everydayField))
+        assertFalse(
+            "Cloud voice blocked when OFFLINE_ONLY",
+            dailyCloudConfig.copy(voiceConfig = CloudVoiceConfig(mode = VoiceMode.OFFLINE_ONLY)).canUseCloudVoice(everydayField),
+        )
+        assertFalse(
+            "Cloud voice blocked in password field",
+            dailyCloudConfig.canUseCloudVoice(everydayField.copy(isPasswordField = true)),
+        )
+        assertFalse(
+            "Cloud voice blocked in Telegram",
+            dailyCloudConfig.canUseCloudVoice(
+                FieldPrivacyPolicy(packageName = "org.telegram.messenger", isHighSensitivityApp = true, forceIncognito = true),
+            ),
+        )
     }
 }

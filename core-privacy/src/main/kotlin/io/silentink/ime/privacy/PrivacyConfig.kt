@@ -4,6 +4,22 @@ import kotlinx.serialization.Serializable
 import java.security.MessageDigest
 
 @Serializable
+enum class VoiceMode(val displayName: String, val description: String) {
+    AUTO_SMART("智能优选", "日常自动用云端/系统实时流式语音（边说边出字），无痕及敏感 App 自动退回纯离线"),
+    SYSTEM_ONLINE("系统实时流式", "调用手机内置在线语音服务（免配置、边说边出字），不可用时自动切本地离线"),
+    CLOUD_API("云端大模型 API", "使用 SiliconFlow(免费)/Groq/OpenAI 语音转写，超高准确率与标点"),
+    OFFLINE_ONLY("始终纯离线", "100% 本机端侧 SenseVoice 识别，永不上传任何音频"),
+}
+
+@Serializable
+data class CloudVoiceConfig(
+    val mode: VoiceMode = VoiceMode.AUTO_SMART,
+    val apiEndpoint: String = "https://api.siliconflow.cn/v1/audio/transcriptions",
+    val apiKey: String = "",
+    val modelName: String = "FunAudioLLM/SenseVoiceSmall",
+)
+
+@Serializable
 enum class CloudProvider(val displayName: String, val description: String) {
     AUTO("智能优选", "国内直连优先 google.cn，代理环境自动切换 google.com，零审查"),
     GOOGLE_CN("直连极速 (google.cn)", "无需翻墙 ~150ms 直连，零审查"),
@@ -31,6 +47,8 @@ data class PrivacyConfig(
     val cloudCandidateEnabled: Boolean = true,
     /** Zero-censorship HTTPS cloud pinyin endpoint strategy. */
     val cloudProvider: CloudProvider = CloudProvider.AUTO,
+    /** Dual-track voice recognition policy (auto-fenced to 100% offline in incognito & 42 isolated apps). */
+    val voiceConfig: CloudVoiceConfig = CloudVoiceConfig(),
     /** Globally apply WindowManager.LayoutParams.FLAG_SECURE to the IME window. */
     val flagSecureAlways: Boolean = false,
     /** Automatically apply FLAG_SECURE while in incognito mode, password fields, or isolated apps. */
@@ -88,6 +106,18 @@ data class PrivacyConfig(
         if (fieldPolicy.forceAscii || fieldPolicy.isUriField || fieldPolicy.isEmailField || fieldPolicy.suppressSuggestions) {
             return false
         }
+        return true
+    }
+
+    /**
+     * Hard privacy fence for online/cloud voice recognition:
+     * NEVER transmits audio in incognito mode, password fields, browser private boxes,
+     * or any of the 42+ isolated GFW/E2EE/vault apps — forces 100% on-device offline SenseVoice!
+     */
+    fun canUseCloudVoice(fieldPolicy: FieldPrivacyPolicy): Boolean {
+        if (voiceConfig.mode == VoiceMode.OFFLINE_ONLY) return false
+        if (incognitoMode) return false
+        if (fieldPolicy.forceIncognito || fieldPolicy.isHighSensitivityApp || fieldPolicy.isPasswordField) return false
         return true
     }
 

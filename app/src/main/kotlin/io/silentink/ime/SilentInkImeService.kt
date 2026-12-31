@@ -689,11 +689,8 @@ class SilentInkImeService :
                 }
                 activePanel.value = action.panel
                 if (action.panel == KeyboardPanel.VOICE) {
-                    app.voiceEngine.preloadModelAsync()
                     if (app.voiceEngine.hasRecordPermission()) {
-                        app.voiceEngine.startListening(
-                            onAutoStop = { handleAction(KeyboardAction.VoiceStopAndRecognize) },
-                        )
+                        startVoiceListeningWithPolicy()
                     }
                 }
             }
@@ -772,9 +769,7 @@ class SilentInkImeService :
             }
 
             is KeyboardAction.TextEdit -> handleTextEdit(action.command)
-            is KeyboardAction.VoiceStart -> app.voiceEngine.startListening(
-                onAutoStop = { handleAction(KeyboardAction.VoiceStopAndRecognize) },
-            )
+            is KeyboardAction.VoiceStart -> startVoiceListeningWithPolicy()
 
             is KeyboardAction.VoiceStopAndRecognize -> {
                 serviceScope.launch {
@@ -807,6 +802,22 @@ class SilentInkImeService :
 
             is KeyboardAction.HideKeyboard -> requestHideSelf(0)
         }
+    }
+
+    private fun startVoiceListeningWithPolicy() {
+        val privacy = app.settingsStore.settings.value.privacy
+        val allowCloud = privacy.canUseCloudVoice(fieldPolicy.value)
+        app.voiceEngine.startListening(
+            allowCloudVoice = allowCloud,
+            voiceConfig = privacy.voiceConfig,
+            onDirectResult = { text ->
+                serviceScope.launch {
+                    currentInputConnection?.commitText(text, 1)
+                    activePanel.value = KeyboardPanel.KEYBOARD
+                }
+            },
+            onAutoStop = { handleAction(KeyboardAction.VoiceStopAndRecognize) },
+        )
     }
 
     private fun handleTextEdit(command: EditCommand) {

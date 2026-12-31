@@ -57,8 +57,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.silentink.ime.privacy.CloudProvider
+import io.silentink.ime.privacy.CloudVoiceConfig
 import io.silentink.ime.privacy.PrivacyAuditReport
 import io.silentink.ime.privacy.PrivacyConfig
+import io.silentink.ime.privacy.VoiceMode
 import io.silentink.ime.rime.FuzzyPinyinConfig
 import io.silentink.ime.rime.InputSchema
 import io.silentink.ime.ui.KeyboardDisplayMode
@@ -845,10 +847,12 @@ internal fun DictAndBackupSubScreen(
 @Composable
 internal fun OfflineEnginesSubScreen(
     app: SilentInkApplication,
+    settings: AppSettings,
     loadedWordCount: Int,
+    onUpdateVoiceConfig: ((CloudVoiceConfig) -> CloudVoiceConfig) -> Unit,
     onRequestMic: () -> Unit,
 ) {
-    var voiceStatus by remember { mutableStateOf(VoiceModelStatus(false, false, "检查中…", 0L)) }
+    var voiceStatus by remember { mutableStateOf(VoiceModelStatus(false, false, false, "检查中…", 0L)) }
     var hwStatus by remember { mutableStateOf(HandwritingModelStatus(false, 0)) }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -857,12 +861,138 @@ internal fun OfflineEnginesSubScreen(
         }
     }
 
-    SectionLabel("端侧 AI 与离线词库状态")
+    val vc = settings.privacy.voiceConfig
+    var endpointInput by remember(vc.apiEndpoint) { mutableStateOf(vc.apiEndpoint) }
+    var keyInput by remember(vc.apiKey) { mutableStateOf(vc.apiKey) }
+    var modelInput by remember(vc.modelName) { mutableStateOf(vc.modelName) }
+
+    SectionLabel("智能双轨语音引擎（日常联网极速 · 无痕/敏感 App 纯离线）")
+    GroupedSurface {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                VoiceMode.entries.forEach { mode ->
+                    val selected = vc.mode == mode
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            )
+                            .clickable { onUpdateVoiceConfig { it.copy(mode = mode) } }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = when (mode) {
+                                VoiceMode.AUTO_SMART -> "智能优选"
+                                VoiceMode.SYSTEM_ONLINE -> "系统流式"
+                                VoiceMode.CLOUD_API -> "云端 API"
+                                VoiceMode.OFFLINE_ONLY -> "纯离线"
+                            },
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = vc.mode.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (vc.mode == VoiceMode.AUTO_SMART || vc.mode == VoiceMode.CLOUD_API) {
+                Text(
+                    text = "可选配置云端大模型语音（硅基流动国内直连免翻墙 · 免费永久额度，比手机系统识别更准更快；密钥仅 AES-256 加密存本机）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            endpointInput = "https://api.siliconflow.cn/v1/audio/transcriptions"
+                            modelInput = "FunAudioLLM/SenseVoiceSmall"
+                            onUpdateVoiceConfig {
+                                it.copy(
+                                    apiEndpoint = endpointInput,
+                                    modelName = modelInput,
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("硅基流动（国内免费）", fontSize = 11.sp) }
+                    OutlinedButton(
+                        onClick = {
+                            endpointInput = "https://api.groq.com/openai/v1/audio/transcriptions"
+                            modelInput = "whisper-large-v3-turbo"
+                            onUpdateVoiceConfig {
+                                it.copy(
+                                    apiEndpoint = endpointInput,
+                                    modelName = modelInput,
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) { Text("Groq Whisper（极速）", fontSize = 11.sp) }
+                }
+                OutlinedTextField(
+                    value = endpointInput,
+                    onValueChange = { endpointInput = it },
+                    label = { Text("HTTPS 接口地址") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = modelInput,
+                    onValueChange = { modelInput = it },
+                    label = { Text("模型名称") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = keyInput,
+                    onValueChange = { keyInput = it },
+                    label = { Text("API Key（留空则自动用系统实时流式/离线）") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                FilledTonalButton(
+                    onClick = {
+                        onUpdateVoiceConfig {
+                            it.copy(
+                                apiEndpoint = endpointInput.trim(),
+                                modelName = modelInput.trim(),
+                                apiKey = keyInput.trim(),
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("加密保存云端语音配置") }
+            }
+        }
+    }
+
+    SectionLabel("端侧引擎与系统语音状态")
     GroupedSurface {
         AuditDetailRow("离线词库索引", "已载入 $loadedWordCount 词条")
         CleanInsetDivider()
         AuditDetailRow(
-            "离线语音 (SenseVoice)",
+            "系统实时流式语音",
+            if (voiceStatus.isSystemSpeechAvailable) "已就绪（免配置边说边出字）" else "本机未安装系统语音服务",
+        )
+        CleanInsetDivider()
+        AuditDetailRow(
+            "离线语音 (SenseVoice 中文锁定)",
             if (voiceStatus.isModelBundled && voiceStatus.isSherpaRuntimePresent) {
                 "就绪 · 零拷贝 (${voiceStatus.modelSizeBytes / (1024 * 1024)} MB)"
             } else {

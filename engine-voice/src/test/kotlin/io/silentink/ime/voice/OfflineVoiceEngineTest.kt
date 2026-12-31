@@ -38,4 +38,22 @@ class OfflineVoiceEngineTest {
         val silent = FloatArray(sampleRate * 2)
         assertEquals(0, OfflineVoiceEngine.trimSilence(silent).size)
     }
+
+    @Test
+    fun normalizesQuietMicrophoneAudioAndEncodesValidWav() {
+        val quiet = floatArrayOf(0.05f, -0.10f, 0.08f, -0.04f)
+        val gained = OfflineVoiceEngine.normalizeAudioGain(quiet)
+        val maxAbs = gained.maxOf { kotlin.math.abs(it) }
+        assertTrue("Expected normalized peak near 0.78, got $maxAbs", maxAbs > 0.72f && maxAbs <= 0.80f)
+
+        val pcm16 = OfflineVoiceEngine.floatsToPcm16(gained)
+        val wav = CloudVoiceClient.encodePcm16ToWav(pcm16, 16_000)
+        assertEquals(44 + pcm16.size * 2, wav.size)
+        assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
+        assertEquals("data", String(wav, 36, 4, Charsets.US_ASCII))
+
+        assertEquals("今天晚上吃火锅！", CloudVoiceClient.parseTranscriptionJson("""{"text": "今天晚上吃火锅！"}"""))
+        assertEquals("你好", CloudVoiceClient.parseTranscriptionJson("""{"text":"\u4f60\u597d"}"""))
+    }
 }

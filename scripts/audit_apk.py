@@ -69,6 +69,7 @@ UPDATER_NETWORK_ALLOWLIST = {
     "ReleaseUpdater.kt",
     "DictPackUpdater.kt",
     "CloudPinyinClient.kt",
+    "CloudVoiceClient.kt",
 }
 
 
@@ -115,6 +116,15 @@ def audit_source_tree() -> list[str]:
             errors.append("[CLOUD] CloudPinyinClient.kt must enforce strict ASCII-only pinyin regex sanitization")
         if '"www.google.cn"' not in cloud_text or '"inputtools.google.com"' not in cloud_text:
             errors.append("[CLOUD] CloudPinyinClient.kt must keep hardcoded Google Input Tools host allowlist")
+
+    # Verify CloudVoiceClient.kt enforces HTTPS-only & RAM WAV zero-wipe
+    cloud_voice_file = ROOT / "engine-voice" / "src" / "main" / "kotlin" / "io" / "silentink" / "ime" / "voice" / "CloudVoiceClient.kt"
+    if cloud_voice_file.exists():
+        cv_text = cloud_voice_file.read_text(encoding="utf-8", errors="ignore")
+        if "HttpsURLConnection" not in cv_text:
+            errors.append("[CLOUD_VOICE] CloudVoiceClient.kt must enforce HttpsURLConnection")
+        if "DataShredder.wipeBytes" not in cv_text:
+            errors.append("[CLOUD_VOICE] CloudVoiceClient.kt must wipe ephemeral RAM WAV buffers")
 
     # Verify all AndroidManifest.xml files
     android_ns = "{http://schemas.android.com/apk/res/android}"
