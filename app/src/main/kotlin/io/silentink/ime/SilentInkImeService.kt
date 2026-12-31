@@ -44,6 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -90,6 +91,7 @@ class SilentInkImeService :
     private val handwritingCandidates = MutableStateFlow<List<String>>(emptyList())
     private val toolbarNotice = MutableStateFlow<String?>(null)
     private var noticeJob: Job? = null
+    private val actionQueue = Channel<KeyboardAction>(Channel.UNLIMITED)
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
         val privacy = app.settingsStore.settings.value.privacy
@@ -134,6 +136,12 @@ class SilentInkImeService :
             app.rimeEngine.switchSchema(initial.activeSchema)
             app.rimeEngine.setCustomPhrases(initial.ui.customPhrases)
             app.rimeEngine.setFuzzyPinyin(initial.fuzzyPinyin)
+        }
+        // Strictly serialize all key/input actions in FIFO order to eliminate InputConnection races
+        serviceScope.launch {
+            for (action in actionQueue) {
+                processActionOrdered(action)
+            }
         }
     }
 
@@ -202,7 +210,10 @@ class SilentInkImeService :
         serviceScope.launch {
             val allowWrite = settings.privacy.canPersistLearning(policy)
             app.rimeEngine.setLearningPolicy(incognito = !allowWrite, allowLearningWrite = allowWrite)
-            app.rimeEngine.clearComposition()
+            if (!restarting) {
+                currentInputConnection?.finishComposingText()
+                app.rimeEngine.clearComposition()
+            }
             app.rimeEngine.setCustomPhrases(settings.ui.customPhrases)
             app.rimeEngine.setFuzzyPinyin(settings.fuzzyPinyin)
         }
@@ -276,150 +287,155 @@ class SilentInkImeService :
     private fun updateComposingDisplay(preedit: String) {
         val ic = currentInputConnection ?: return
         if (preedit.isEmpty()) {
-            // Canonical finishComposingText() prevents flicker/duplication in WeChat, WebView, Flutter, Termux
+            // Canonical finishComposingText() after a commit prevents flicker/duplication
             ic.finishComposingText()
         } else {
             ic.setComposingText(preedit, 1)
         }
     }
 
+    /**
+     * Erases the active composing span without committing it (used by Backspace / DeleteWholeWord
+     * when composition reaches empty; calling finishComposingText() alone would commit the last char!).
+     */
+    private fun eraseComposingDisplay() {
+        val ic = currentInputConnection ?: return
+        ic.setComposingText("", 1)
+        ic.finishComposingText()
+    }
+
     private fun handleAction(action: KeyboardAction) {
+        actionQueue.trySend(action)
+    }
+
+    private suspend fun processActionOrdered(action: KeyboardAction) {
         val ic = currentInputConnection
         when (action) {
             is KeyboardAction.KeyChar -> {
                 val suppress = fieldPolicy.value.suppressSuggestions || fieldPolicy.value.forceAscii
-                serviceScope.launch {
-                    val result = app.rimeEngine.processChar(action.ch, suppressSuggestions = suppress)
-                    if (result.committedText != null) {
-                        ic?.commitText(result.committedText, 1)
-                    } else {
-                        updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
-                    }
-                    if (shiftState.value == ShiftState.UPPER_ONCE) {
-                        shiftState.value = ShiftState.LOWER
-                    }
+                val result = app.rimeEngine.processChar(action.ch, suppressSuggestions = suppress)
+                if (result.committedText != null) {
+                    currentInputConnection?.commitText(result.committedText, 1)
+                } else {
+                    updateComposingDisplay(result.preedit)
+                }
+                if (shiftState.value == ShiftState.UPPER_ONCE) {
+                    shiftState.value = ShiftState.LOWER
                 }
             }
 
             is KeyboardAction.CommitDirect -> {
-                serviceScope.launch {
-                    val snap = app.rimeEngine.snapshot.value
-                    if (snap.preedit.isNotEmpty()) {
-                        // Chinese punctuation auto-commits top candidate first (e.g., "nihao" + "，" -> "你好，")
-                        val shouldCommitCandidate = action.text.length == 1 && action.text[0] in AUTO_COMMIT_PUNCTUATION
-                        val committed = if (shouldCommitCandidate && snap.candidates.isNotEmpty()) {
-                            app.rimeEngine.selectCandidate(0)
-                        } else {
-                            app.rimeEngine.commitRawComposition()
-                        }
-                        if (!committed.isNullOrEmpty()) {
-                            ic?.commitText(committed, 1)
-                        }
-                        updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
+                val snap = app.rimeEngine.snapshot.value
+                if (snap.preedit.isNotEmpty()) {
+                    // Chinese punctuation auto-commits top candidate first (e.g., "nihao" + "，" -> "你好，")
+                    val shouldCommitCandidate = action.text.length == 1 && action.text[0] in AUTO_COMMIT_PUNCTUATION
+                    val committed = if (shouldCommitCandidate && snap.candidates.isNotEmpty()) {
+                        app.rimeEngine.selectCandidate(0)
+                    } else {
+                        app.rimeEngine.commitRawComposition()
                     }
-                    ic?.commitText(action.text, 1)
+                    if (!committed.isNullOrEmpty()) {
+                        currentInputConnection?.commitText(committed, 1)
+                    }
+                    updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
                 }
+                currentInputConnection?.commitText(action.text, 1)
             }
 
             is KeyboardAction.GlidePath -> {
-                serviceScope.launch {
-                    val best = withContext(Dispatchers.Default) {
-                        app.glideDecoder.decode(action.normalizedPoints, maxResults = 3).firstOrNull()?.word
-                    } ?: return@launch
-                    val schema = app.rimeEngine.snapshot.value.schema
-                    if (schema == io.silentink.ime.rime.InputSchema.ENGLISH_CODING) {
-                        ic?.commitText("$best ", 1)
-                    } else {
-                        app.rimeEngine.clearComposition()
-                        for (c in best) {
-                            app.rimeEngine.processChar(c, suppressSuggestions = false)
-                        }
-                        val snap = app.rimeEngine.snapshot.value
-                        if (snap.candidates.isNotEmpty()) {
-                            val committed = app.rimeEngine.selectCandidate(0)
-                            if (committed != null) ic?.commitText(committed, 1)
-                        } else {
-                            ic?.commitText(best, 1)
-                        }
-                        updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
+                val best = withContext(Dispatchers.Default) {
+                    app.glideDecoder.decode(action.normalizedPoints, maxResults = 3).firstOrNull()?.word
+                } ?: return
+                val schema = app.rimeEngine.snapshot.value.schema
+                if (schema == io.silentink.ime.rime.InputSchema.ENGLISH_CODING) {
+                    currentInputConnection?.commitText("$best ", 1)
+                } else {
+                    app.rimeEngine.clearComposition()
+                    for (c in best) {
+                        app.rimeEngine.processChar(c, suppressSuggestions = false)
                     }
+                    val snap = app.rimeEngine.snapshot.value
+                    if (snap.candidates.isNotEmpty()) {
+                        val committed = app.rimeEngine.selectCandidate(0)
+                        if (committed != null) currentInputConnection?.commitText(committed, 1)
+                    } else {
+                        currentInputConnection?.commitText(best, 1)
+                    }
+                    updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
                 }
             }
 
             is KeyboardAction.Backspace -> {
-                serviceScope.launch {
-                    val consumed = app.rimeEngine.processBackspace()
-                    if (consumed) {
-                        val preedit = app.rimeEngine.snapshot.value.preedit
-                        updateComposingDisplay(preedit)
-                        if (preedit.isEmpty() && activePanel.value == KeyboardPanel.CANDIDATES_EXPANDED) {
+                val consumed = app.rimeEngine.processBackspace()
+                if (consumed) {
+                    val preedit = app.rimeEngine.snapshot.value.preedit
+                    if (preedit.isEmpty()) {
+                        eraseComposingDisplay()
+                        if (activePanel.value == KeyboardPanel.CANDIDATES_EXPANDED) {
                             activePanel.value = KeyboardPanel.KEYBOARD
                         }
                     } else {
-                        app.rimeEngine.clearAssociations()
-                        ic?.deleteSurroundingText(1, 0)
+                        updateComposingDisplay(preedit)
                     }
+                } else {
+                    app.rimeEngine.clearAssociations()
+                    currentInputConnection?.deleteSurroundingText(1, 0)
                 }
             }
 
             is KeyboardAction.DeleteWholeWord -> {
-                serviceScope.launch {
-                    if (app.rimeEngine.snapshot.value.preedit.isNotEmpty()) {
-                        app.rimeEngine.clearComposition()
-                        ic?.finishComposingText()
-                    } else {
-                        val before = ic?.getTextBeforeCursor(48, 0)?.toString().orEmpty()
-                        if (before.isNotEmpty()) {
-                            var delCount = 0
-                            var i = before.length - 1
-                            while (i >= 0 && before[i].isWhitespace()) {
-                                delCount++
-                                i--
-                            }
-                            while (i >= 0 && !before[i].isWhitespace()) {
-                                delCount++
-                                i--
-                            }
-                            ic?.deleteSurroundingText(delCount.coerceAtLeast(1), 0)
+                if (app.rimeEngine.snapshot.value.preedit.isNotEmpty()) {
+                    app.rimeEngine.clearComposition()
+                    eraseComposingDisplay()
+                } else {
+                    val curIc = currentInputConnection
+                    val before = curIc?.getTextBeforeCursor(48, 0)?.toString().orEmpty()
+                    if (before.isNotEmpty()) {
+                        var delCount = 0
+                        var i = before.length - 1
+                        while (i >= 0 && before[i].isWhitespace()) {
+                            delCount++
+                            i--
                         }
+                        while (i >= 0 && !before[i].isWhitespace()) {
+                            delCount++
+                            i--
+                        }
+                        curIc?.deleteSurroundingText(delCount.coerceAtLeast(1), 0)
                     }
                 }
             }
 
             is KeyboardAction.Space -> {
-                serviceScope.launch {
-                    val snap = app.rimeEngine.snapshot.value
-                    if (snap.candidates.isNotEmpty()) {
-                        val committed = app.rimeEngine.selectCandidate(0)
-                        if (committed != null) ic?.commitText(committed, 1)
-                        updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
-                    } else if (snap.preedit.isNotEmpty()) {
-                        val raw = app.rimeEngine.commitRawComposition()
-                        if (raw != null) ic?.commitText(raw, 1)
-                        ic?.finishComposingText()
-                    } else {
-                        app.rimeEngine.clearAssociations()
-                        ic?.commitText(" ", 1)
-                    }
+                val snap = app.rimeEngine.snapshot.value
+                if (snap.candidates.isNotEmpty()) {
+                    val committed = app.rimeEngine.selectCandidate(0)
+                    if (committed != null) currentInputConnection?.commitText(committed, 1)
+                    updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
+                } else if (snap.preedit.isNotEmpty()) {
+                    val raw = app.rimeEngine.commitRawComposition()
+                    if (raw != null) currentInputConnection?.commitText(raw, 1)
+                    currentInputConnection?.finishComposingText()
+                } else {
+                    app.rimeEngine.clearAssociations()
+                    currentInputConnection?.commitText(" ", 1)
                 }
             }
 
             is KeyboardAction.Enter -> {
-                serviceScope.launch {
-                    val raw = app.rimeEngine.commitRawComposition()
-                    if (raw != null) {
-                        ic?.commitText(raw, 1)
-                        ic?.finishComposingText()
-                    } else {
-                        val policy = fieldPolicy.value
-                        if (policy.hasExplicitEditorAction && ic != null) {
-                            val handled = ic.performEditorAction(policy.rawImeActionId)
-                            if (!handled) {
-                                sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
-                            }
-                        } else {
+                val raw = app.rimeEngine.commitRawComposition()
+                if (raw != null) {
+                    currentInputConnection?.commitText(raw, 1)
+                    currentInputConnection?.finishComposingText()
+                } else {
+                    val policy = fieldPolicy.value
+                    if (policy.hasExplicitEditorAction && ic != null) {
+                        val handled = ic.performEditorAction(policy.rawImeActionId)
+                        if (!handled) {
                             sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
                         }
+                    } else {
+                        sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
                     }
                 }
             }
@@ -444,39 +460,35 @@ class SilentInkImeService :
             }
 
             is KeyboardAction.SelectCandidate -> {
-                serviceScope.launch {
-                    val committed = app.rimeEngine.selectCandidate(action.index)
-                    if (committed != null) {
-                        ic?.commitText(committed, 1)
-                    }
-                    val remaining = app.rimeEngine.snapshot.value.preedit
-                    updateComposingDisplay(remaining)
-                    if (remaining.isEmpty() && activePanel.value == KeyboardPanel.CANDIDATES_EXPANDED) {
-                        activePanel.value = KeyboardPanel.KEYBOARD
-                    }
+                val committed = app.rimeEngine.selectCandidate(action.index)
+                if (committed != null) {
+                    currentInputConnection?.commitText(committed, 1)
+                }
+                val remaining = app.rimeEngine.snapshot.value.preedit
+                updateComposingDisplay(remaining)
+                if (remaining.isEmpty() && activePanel.value == KeyboardPanel.CANDIDATES_EXPANDED) {
+                    activePanel.value = KeyboardPanel.KEYBOARD
                 }
             }
 
             is KeyboardAction.SelectAssociation -> {
-                serviceScope.launch {
-                    val committed = app.rimeEngine.selectAssociation(action.index)
-                    if (committed != null) {
-                        ic?.commitText(committed, 1)
-                    }
+                val committed = app.rimeEngine.selectAssociation(action.index)
+                if (committed != null) {
+                    currentInputConnection?.commitText(committed, 1)
                 }
             }
 
             is KeyboardAction.DismissAssociations -> {
-                serviceScope.launch { app.rimeEngine.clearAssociations() }
+                app.rimeEngine.clearAssociations()
             }
 
             is KeyboardAction.SelectT9Syllable -> {
-                serviceScope.launch { app.rimeEngine.selectT9Syllable(action.syllable) }
+                app.rimeEngine.selectT9Syllable(action.syllable)
             }
 
             is KeyboardAction.SwitchSchema -> {
                 app.settingsStore.update { it.copy(activeSchema = action.schema) }
-                serviceScope.launch { app.rimeEngine.switchSchema(action.schema) }
+                app.rimeEngine.switchSchema(action.schema)
             }
 
             is KeyboardAction.SwitchDisplayMode -> {

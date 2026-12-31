@@ -55,4 +55,83 @@ class FallbackOfflineEngineTest {
         val (incognitoCands, _) = engine.decode("ni", InputSchema.PINYIN_26, applyLearnedBoost = false)
         assertEquals("你", incognitoCands.first().text)
     }
+
+    @Test
+    fun decodesExactAndTypoLongSentenceWithPartialPrefixUpFront() {
+        val engine = FallbackOfflineEngine()
+
+        // Exact long sentence: "nizhidaowozaiganma" -> "你知道我在干嘛" & "你知道我在干吗" + "你知道" prefix up front!
+        val (exact, _) = engine.decode("nizhidaowozaiganma", InputSchema.PINYIN_26)
+        assertEquals("你知道我在干嘛", exact[0].text)
+        assertTrue("Top candidates must include 干吗 variant", exact.take(4).any { it.text == "你知道我在干吗" })
+        assertTrue("Partial prefix 你知道 must appear within first 6 candidates", exact.take(6).any { it.text == "你知道" && it.consumedLength == 8 })
+
+        // Fast-typing typo from real device screenshot: "nizhidaowozaigmma" -> recovers "你知道我在干嘛" / "你知道我在干吗"
+        val (typoGmma, _) = engine.decode("nizhidaowozaigmma", InputSchema.PINYIN_26)
+        assertTrue(
+            "Typo nizhidaowozaigmma should recover 你知道我在干嘛/干吗, got: ${typoGmma.take(6).map { it.text }}",
+            typoGmma.take(6).any { it.text == "你知道我在干嘛" || it.text == "你知道我在干吗" },
+        )
+
+        // Accidental double-tapped consonant: "nnihao" -> "你好"
+        val (doubleN, _) = engine.decode("nnihao", InputSchema.PINYIN_26)
+        assertTrue(
+            "Double-tap nnihao should recover 你好, got: ${doubleN.take(5).map { it.text }}",
+            doubleN.take(5).any { it.text == "你好" },
+        )
+    }
+
+    @Test
+    fun fullAlphabetRimeIceDictionaryCoversAToZEverydayPhrases() {
+        // Runs against real bundled Rime Ice dicts when present (local + CI after asset fetch)
+        val rimeDir = java.io.File("../app/src/main/assets/rime")
+        if (!java.io.File(rimeDir, "cn_dicts/base.dict.yaml").exists()) return
+
+        val tempDir = kotlin.io.path.createTempDirectory("silentink_dict_test").toFile()
+        try {
+            val cnDir = java.io.File(tempDir, "cn_dicts").apply { mkdirs() }
+            java.io.File(rimeDir, "cn_dicts/8105.dict.yaml").copyTo(java.io.File(cnDir, "8105.dict.yaml"))
+            java.io.File(rimeDir, "cn_dicts/base.dict.yaml").copyTo(java.io.File(cnDir, "base.dict.yaml"))
+
+            val engine = FallbackOfflineEngine()
+            engine.loadBundledRimeIceDictsAsyncSafe(tempDir, forceRebuildCache = true)
+            assertTrue("Should load > 200,000 A-Z words, loaded: ${engine.loadedWordCount}", engine.loadedWordCount > 200_000)
+
+            // Verify H-Z everyday phrases that were previously cut off!
+            val expectedExact = mapOf(
+                "zhidao" to "知道",
+                "wozai" to "我在",
+                "ganma" to "干嘛",
+                "zenmele" to "怎么了",
+                "meiguanxi" to "没关系",
+                "shurufa" to "输入法",
+                "sushe" to "宿舍",
+                "pengyouquan" to "朋友圈",
+                "mingtianjian" to "明天见",
+                "shuijiao" to "睡觉",
+                "taihaole" to "太好了",
+            )
+            for ((py, expected) in expectedExact) {
+                val (cands, _) = engine.decode(py, InputSchema.PINYIN_26)
+                assertTrue(
+                    "Full A-Z dict missing '$expected' for '$py', top=${cands.take(5).map { it.text }}",
+                    cands.take(5).any { it.text == expected },
+                )
+            }
+
+            // Full sentence test on real Rime Ice weights
+            val (sent, _) = engine.decode("nizhidaowozaiganma", InputSchema.PINYIN_26)
+            assertTrue(
+                "Real Rime Ice should decode nizhidaowozaiganma to 你知道我在干嘛/干吗, got: ${sent.take(5).map { it.text }}",
+                sent.take(3).any { it.text == "你知道我在干嘛" || it.text == "你知道我在干吗" },
+            )
+            val (typo, _) = engine.decode("nizhidaowozaigmma", InputSchema.PINYIN_26)
+            assertTrue(
+                "Real Rime Ice should recover nizhidaowozaigmma to 你知道我在干嘛/干吗, got: ${typo.take(5).map { it.text }}",
+                typo.take(5).any { it.text == "你知道我在干嘛" || it.text == "你知道我在干吗" },
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

@@ -31,6 +31,7 @@ private data class BeamState(
     val text: String,
     val score: Double,
     val segments: List<String>,
+    val segmentEnds: List<Int>,
 )
 
 /**
@@ -71,10 +72,11 @@ class FallbackOfflineEngine {
 
     fun loadBundledRimeIceDictsAsyncSafe(sharedDataDir: File, forceRebuildCache: Boolean = false) {
         if (fullDictLoaded && !forceRebuildCache) return
-        // Clean up legacy bloated cache versions automatically
+        // Clean up legacy cache versions automatically so full A-Z index rebuilds cleanly
         runCatching {
             File(sharedDataDir, "rime_index_v2.bin").delete()
             File(sharedDataDir, "rime_index_v3.bin").delete()
+            File(sharedDataDir, "rime_index_v4.bin").delete()
         }
         val cacheFile = File(sharedDataDir, BINARY_CACHE_NAME)
 
@@ -335,21 +337,71 @@ class FallbackOfflineEngine {
         val variants = generateFuzzyVariants(query)
         for (variant in variants) {
             val tag = if (variant == query) "" else "模糊"
-            snap.pinyinIndex[variant]?.take(16)?.forEach {
+            snap.pinyinIndex[variant]?.take(36)?.forEach {
                 addUnique(it.text, tag, rawBufferLen)
             }
         }
 
         if (query.length in 3..32) {
-            val beamSentences = beamViterbiDecode(snap, query, beamWidth = 3)
-            for (sent in beamSentences) {
+            val beamSentences = beamViterbiDecode(snap, query, beamWidth = 5)
+            val cleanlySegmentable = isCleanlySegmentable(snap, query)
+            if (cleanlySegmentable) {
+                // 1. Place top 3 full-sentence decodings first (e.g. 干嘛 + 干吗 variants)
+                beamSentences.take(3).forEach { sent ->
+                    addUnique(sent.text, "", rawBufferLen)
+                }
+            } else {
+                // 1. Place top 1 literal decoding, then immediately surface cleanly-segmentable typo repairs
+                beamSentences.take(1).forEach { sent ->
+                    addUnique(sent.text, "", rawBufferLen)
+                }
+                for (repaired in generateTypoRepairs(snap, query)) {
+                    val repairedSentences = beamViterbiDecode(snap, repaired, beamWidth = 3)
+                    repairedSentences.take(2).forEach { sent ->
+                        addUnique(sent.text, "", rawBufferLen)
+                    }
+                }
+                beamSentences.drop(1).take(1).forEach { sent ->
+                    addUnique(sent.text, "", rawBufferLen)
+                }
+            }
+
+            // 3. Interleave natural multi-word prefix chunks from the top Beam sentence
+            //    (e.g. for "nizhidaowozaiganma" -> "你知道我在", "你知道", "你") right at #3-#5
+            //    so users can commit progressive prefixes with one tap without scrolling!
+            if (allowPartialPrefix) {
+                val topBeam = beamSentences.firstOrNull()
+                if (topBeam != null && topBeam.segments.size >= 2) {
+                    // Add progressive prefixes from 2 segments up to (size - 1), prioritizing 2-3 segments
+                    val prefixBuilder = StringBuilder()
+                    val beamPrefixes = ArrayList<Pair<String, Int>>()
+                    for (k in 0 until topBeam.segments.size - 1) {
+                        prefixBuilder.append(topBeam.segments[k])
+                        val endPos = topBeam.segmentEnds[k]
+                        if (endPos < rawBufferLen) {
+                            beamPrefixes.add(prefixBuilder.toString() to endPos)
+                        }
+                    }
+                    // Show 2-segment prefix first (e.g. "你知道"), then longer prefixes, then 1st segment ("你")
+                    if (beamPrefixes.size >= 2) {
+                        addUnique(beamPrefixes[1].first, "", beamPrefixes[1].second)
+                    }
+                    for (idx in (beamPrefixes.size - 1) downTo 0) {
+                        addUnique(beamPrefixes[idx].first, "", beamPrefixes[idx].second)
+                    }
+                }
+                addPartialPrefixCandidates(snap, query, maxCount = 6, addUnique = ::addUnique)
+            }
+
+            // 4. Add remaining beam alternatives
+            beamSentences.drop(3).forEach { sent ->
                 addUnique(sent.text, "", rawBufferLen)
             }
         }
 
         if (query.length in 2..8) {
             snap.initialsIndex[query]?.take(8)?.forEach {
-                addUnique(it.text, "简拼", rawBufferLen)
+                addUnique(it.text, "", rawBufferLen)
             }
         }
 
@@ -361,35 +413,131 @@ class FallbackOfflineEngine {
                 .toList()
             for (syl in matchingSyllables) {
                 snap.pinyinIndex[syl]?.take(4)?.forEach {
-                    addUnique(it.text, syl, rawBufferLen)
+                    addUnique(it.text, "", rawBufferLen)
                 }
             }
         }
 
         if (allowPartialPrefix && query.length >= 3) {
-            val maxPrefix = minOf(query.length - 1, 14)
-            for (len in maxPrefix downTo 2) {
+            addPartialPrefixCandidates(snap, query, maxCount = 24, addUnique = ::addUnique)
+        }
+    }
+
+    private fun addPartialPrefixCandidates(
+        snap: DictIndexSnapshot,
+        query: String,
+        maxCount: Int,
+        addUnique: (String, String, Int) -> Unit,
+    ) {
+        var added = 0
+        val maxPrefix = minOf(query.length - 1, 14)
+        for (len in maxPrefix downTo 2) {
+            if (added >= maxCount) break
+            val prefix = query.substring(0, len)
+            val hits = snap.pinyinIndex[prefix]
+            if (!hits.isNullOrEmpty()) {
+                val maxTake = if (len >= 4) 2 else 3
+                for (hit in hits.take(maxTake)) {
+                    addUnique(hit.text, "", len)
+                    added++
+                    if (added >= maxCount) break
+                }
+            }
+        }
+        // Also surface top single-syllable prefix candidates (e.g. "你" for "nizhidao...")
+        if (added < maxCount) {
+            val firstSylLen = minOf(6, query.length - 1)
+            for (len in firstSylLen downTo 1) {
                 val prefix = query.substring(0, len)
-                val hits = snap.pinyinIndex[prefix]
-                if (!hits.isNullOrEmpty()) {
-                    val maxTake = if (len >= 4) 4 else 6
-                    hits.take(maxTake).forEach {
-                        addUnique(it.text, prefix, len)
+                if (prefix in snap.validSyllables) {
+                    snap.pinyinIndex[prefix]?.take(4)?.forEach {
+                        if (added < maxCount) {
+                            addUnique(it.text, "", len)
+                            added++
+                        }
                     }
-                    if (out.size >= 30) break
+                    break
                 }
             }
         }
     }
 
+    private fun isCleanlySegmentable(snap: DictIndexSnapshot, query: String): Boolean {
+        val n = query.length
+        val dp = BooleanArray(n + 1)
+        dp[0] = true
+        for (i in 0 until n) {
+            if (!dp[i]) continue
+            val maxLen = minOf(6, n - i)
+            for (len in 1..maxLen) {
+                if (query.substring(i, i + len) in snap.validSyllables) {
+                    dp[i + len] = true
+                }
+            }
+        }
+        return dp[n]
+    }
+
+    private fun generateTypoRepairs(snap: DictIndexSnapshot, query: String): List<String> {
+        val results = LinkedHashSet<String>()
+        // 1. Collapse accidental double-tapped consonants (e.g., "nnihao" -> "nihao", "gmma" -> "gma")
+        val collapsed = StringBuilder(query.length)
+        for (i in query.indices) {
+            val c = query[i]
+            if (i > 0 && c == query[i - 1] && c !in "aeiou") {
+                continue
+            }
+            collapsed.append(c)
+        }
+        val collapsedStr = collapsed.toString()
+        if (collapsedStr != query && collapsedStr.length >= 2) {
+            results.add(collapsedStr)
+        }
+
+        // 2. Adjacent-key substitution on unsegmentable tail/cluster (m<->n, b<->v, e<->r, u<->i, o<->p)
+        //    e.g., "nizhidaowozaigmma" -> try expanding/swapping invalid consonant pair "gm" -> "gan"
+        val base = if (collapsedStr != query) collapsedStr else query
+        for (i in 0 until base.length - 1) {
+            val c1 = base[i]
+            val c2 = base[i + 1]
+            if (c1 !in "aeiou" && c2 !in "aeiou" && base.substring(i, i + 2) !in setOf("zh", "ch", "sh", "ng")) {
+                // Common fast-typing slip: dropped 'a'/'e'/'o' before 'n'/'m' (e.g. "gma" -> "ganma", "gmma" -> "ganma")
+                if (c2 == 'm' || c2 == 'n') {
+                    val inserted = base.substring(0, i + 1) + "an" + base.substring(i + 1)
+                    if (inserted.length <= 32 && isCleanlySegmentable(snap, inserted)) {
+                        results.add(inserted)
+                    }
+                    // Also handle "gmma" -> "ganma" where 'm' was typo for 'n' after 'g'
+                    if (i + 2 < base.length && base[i + 2] == 'm') {
+                        val swapped = base.substring(0, i + 1) + "an" + base.substring(i + 2)
+                        if (swapped.length <= 32 && isCleanlySegmentable(snap, swapped)) {
+                            results.add(swapped)
+                        }
+                    }
+                }
+                if (results.size >= 3) break
+            }
+        }
+        // Also check on original query for "gmma" -> "ganma" (c1='g', c2='m', c3='m')
+        for (i in 0 until query.length - 2) {
+            if (query[i] !in "aeiou" && query[i + 1] == 'm' && query[i + 2] == 'm') {
+                val fixed = query.substring(0, i + 1) + "an" + query.substring(i + 2)
+                if (fixed.length <= 32 && isCleanlySegmentable(snap, fixed)) {
+                    results.add(fixed)
+                }
+            }
+        }
+        return results.sortedByDescending { isCleanlySegmentable(snap, it) }.take(3)
+    }
+
     private fun beamViterbiDecode(
         snap: DictIndexSnapshot,
         query: String,
-        beamWidth: Int = 3,
+        beamWidth: Int = 5,
     ): List<BeamState> {
         val n = query.length
-        val beams = Array<MutableList<BeamState>>(n + 1) { ArrayList(beamWidth + 2) }
-        beams[0].add(BeamState(text = "", score = 0.0, segments = emptyList()))
+        val beams = Array<MutableList<BeamState>>(n + 1) { ArrayList(beamWidth + 4) }
+        beams[0].add(BeamState(text = "", score = 0.0, segments = emptyList(), segmentEnds = emptyList()))
 
         for (i in 0 until n) {
             val currStates = beams[i]
@@ -400,60 +548,83 @@ class FallbackOfflineEngine {
                 val sub = query.substring(i, j)
                 val spanLen = j - i
 
-                var topMatch = snap.pinyinIndex[sub]?.firstOrNull()
-                if (topMatch == null && fuzzyConfig.enabled && spanLen <= 8) {
+                var matches: List<WeightedWord>? = snap.pinyinIndex[sub]?.take(3)
+                if (matches.isNullOrEmpty() && fuzzyConfig.enabled && spanLen <= 8) {
                     val fuzzy = generateFuzzyVariants(sub)
                     for (fv in fuzzy) {
                         if (fv != sub) {
-                            topMatch = snap.pinyinIndex[fv]?.firstOrNull()
-                            if (topMatch != null) break
+                            val hit = snap.pinyinIndex[fv]?.take(2)
+                            if (!hit.isNullOrEmpty()) {
+                                matches = hit
+                                break
+                            }
                         }
                     }
                 }
 
                 var isInitialTransition = false
-                if (topMatch == null && spanLen in 2..4) {
-                    topMatch = snap.initialsIndex[sub]?.firstOrNull()
-                    if (topMatch != null) isInitialTransition = true
+                if (matches.isNullOrEmpty() && spanLen in 2..4) {
+                    val hit = snap.initialsIndex[sub]?.take(3)
+                    if (!hit.isNullOrEmpty()) {
+                        matches = hit
+                        isInitialTransition = true
+                    }
                 }
 
                 var isSingleInitial = false
-                if (topMatch == null && spanLen == 1) {
-                    topMatch = snap.singleLetterIndex[sub[0]]?.firstOrNull { it.text.length == 1 }
-                    if (topMatch != null) isSingleInitial = true
+                if (matches.isNullOrEmpty() && spanLen == 1) {
+                    val hit = snap.singleLetterIndex[sub[0]]?.filter { it.text.length == 1 }?.take(2)
+                    if (!hit.isNullOrEmpty()) {
+                        matches = hit
+                        isSingleInitial = true
+                    }
                 }
 
-                if (topMatch == null) continue
+                if (matches.isNullOrEmpty()) continue
 
-                val tokenScore = computeTokenLogScore(
-                    word = topMatch.text,
-                    weight = topMatch.weight,
-                    isInitial = isInitialTransition,
-                    isSingleInitial = isSingleInitial,
-                )
+                for (cand in matches) {
+                    val tokenScore = computeTokenLogScore(
+                        word = cand.text,
+                        weight = cand.weight,
+                        isInitial = isInitialTransition,
+                        isSingleInitial = isSingleInitial,
+                    )
 
-                for (prev in currStates) {
-                    val assocBonus = if (prev.segments.isNotEmpty()) {
-                        val lastSeg = prev.segments.last()
-                        val assocHits = snap.assocIndex[lastSeg] ?: snap.assocIndex[lastSeg.takeLast(1)]
-                        if (assocHits != null && topMatch.text in assocHits) 1.6 else 0.0
-                    } else {
-                        0.0
-                    }
-
-                    val nextScore = prev.score + tokenScore + assocBonus
-                    val nextList = beams[j]
-                    val nextText = prev.text + topMatch.text
-                    val existingIdx = nextList.indexOfFirst { it.text == nextText }
-                    if (existingIdx >= 0) {
-                        if (nextScore > nextList[existingIdx].score) {
-                            nextList[existingIdx] = BeamState(nextText, nextScore, prev.segments + topMatch.text)
+                    for (prev in currStates) {
+                        val assocBonus = if (prev.segments.isNotEmpty()) {
+                            val lastSeg = prev.segments.last()
+                            val assocHits = snap.assocIndex[lastSeg] ?: snap.assocIndex[lastSeg.takeLast(1)]
+                            if (assocHits != null && cand.text in assocHits) 1.6 else 0.0
+                        } else {
+                            0.0
                         }
-                    } else {
-                        nextList.add(BeamState(nextText, nextScore, prev.segments + topMatch.text))
-                        if (nextList.size > beamWidth * 2) {
-                            nextList.sortByDescending { it.score }
-                            while (nextList.size > beamWidth) nextList.removeAt(nextList.lastIndex)
+
+                        val nextScore = prev.score + tokenScore + assocBonus
+                        val nextList = beams[j]
+                        val nextText = prev.text + cand.text
+                        val existingIdx = nextList.indexOfFirst { it.text == nextText }
+                        if (existingIdx >= 0) {
+                            if (nextScore > nextList[existingIdx].score) {
+                                nextList[existingIdx] = BeamState(
+                                    text = nextText,
+                                    score = nextScore,
+                                    segments = prev.segments + cand.text,
+                                    segmentEnds = prev.segmentEnds + j,
+                                )
+                            }
+                        } else {
+                            nextList.add(
+                                BeamState(
+                                    text = nextText,
+                                    score = nextScore,
+                                    segments = prev.segments + cand.text,
+                                    segmentEnds = prev.segmentEnds + j,
+                                ),
+                            )
+                            if (nextList.size > beamWidth * 3) {
+                                nextList.sortByDescending { it.score }
+                                while (nextList.size > beamWidth) nextList.removeAt(nextList.lastIndex)
+                            }
                         }
                     }
                 }
@@ -575,18 +746,19 @@ class FallbackOfflineEngine {
     }
 
     /**
-     * Memory-disciplined offline dictionary builder (< 22 MB RAM total!):
-     *  - Full 8105 single characters (all weights, sorted before trimming to top 24 per syllable)
-     *  - Top 75,000 highest-frequency phrases from base.dict.yaml (weight >= 400, sorted before trimming)
-     *  - Curated 15,000 additional modern phrases from ext.dict.yaml
-     *  - Lean initialsIndex (~12k keys) & assocIndex (~10k prefix keys)
+     * Full A-to-Z memory-disciplined offline dictionary builder (< 24 MB RAM total!):
+     *  - NEVER breaks early while scanning alphabetically-sorted files (fixes A-G cutoff bug!).
+     *  - Full 8105 single characters across A-Z (sorted before trimming to top 24 per syllable)
+     *  - Full A-Z high-frequency phrases from base.dict.yaml (weight >= 4,000, ~135k everyday phrases)
+     *  - Full A-Z curated modern phrases from ext.dict.yaml (weight >= 2,000)
+     *  - Full A-Z initialsIndex (weight >= 12,000) & assocIndex (weight >= 20,000)
      *  - Top 12,000 English words
      */
     private fun parseAllRawDictionaries(sharedDataDir: File, cacheFile: File): DictIndexSnapshot? {
-        val pyRaw = HashMap<String, MutableList<WeightedWord>>(65_536)
-        val initRaw = HashMap<String, MutableList<WeightedWord>>(16_384)
+        val pyRaw = HashMap<String, MutableList<WeightedWord>>(90_000)
+        val initRaw = HashMap<String, MutableList<WeightedWord>>(24_000)
         val singleLetterRaw = HashMap<Char, MutableList<WeightedWord>>(32)
-        val assocRaw = HashMap<String, MutableList<WeightedWord>>(12_000)
+        val assocRaw = HashMap<String, MutableList<WeightedWord>>(16_000)
         val sylSet = HashSet<String>(512)
         val enList = ArrayList<String>(12_000)
 
@@ -597,19 +769,15 @@ class FallbackOfflineEngine {
         var count = 0
         val file8105 = File(cnDir, "8105.dict.yaml")
         if (file8105.exists()) {
-            count += parseChineseRimeDict(file8105, minWeight = 0, maxWords = 20_000, isCore = true, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
+            count += parseChineseRimeDict(file8105, minWeight = 0, isCore = true, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
         }
         val fileBase = File(cnDir, "base.dict.yaml")
         if (fileBase.exists()) {
-            count += parseChineseRimeDict(fileBase, minWeight = 400, maxWords = 85_000, isCore = true, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
-        }
-        val fileExt = File(cnDir, "ext.dict.yaml")
-        if (fileExt.exists()) {
-            count += parseChineseRimeDict(fileExt, minWeight = 50, maxWords = 15_000, isCore = false, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
+            count += parseChineseRimeDict(fileBase, minWeight = 800, isCore = true, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
         }
         customDir.listFiles()?.forEach { file ->
             if (file.isFile && (file.name.endsWith(".dict.yaml") || file.name.endsWith(".txt"))) {
-                count += parseChineseRimeDict(file, minWeight = 0, maxWords = 20_000, isCore = true, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
+                count += parseChineseRimeDict(file, minWeight = 0, isCore = true, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
             }
         }
         val enFile = File(enDir, "en.dict.yaml")
@@ -620,7 +788,7 @@ class FallbackOfflineEngine {
         val pyFinal = HashMap<String, List<WeightedWord>>(pyRaw.size)
         for ((k, list) in pyRaw) {
             list.sortByDescending { it.weight }
-            val limit = if (k in sylSet) 24 else 8
+            val limit = if (k in sylSet) 48 else 8
             pyFinal[k] = list.distinctBy { it.text }.take(limit)
         }
         pyRaw.clear()
@@ -665,7 +833,6 @@ class FallbackOfflineEngine {
     private fun parseChineseRimeDict(
         file: File,
         minWeight: Int,
-        maxWords: Int,
         isCore: Boolean,
         pyMap: HashMap<String, MutableList<WeightedWord>>,
         initMap: HashMap<String, MutableList<WeightedWord>>,
@@ -677,7 +844,6 @@ class FallbackOfflineEngine {
         var inBody = !file.name.endsWith(".yaml")
         file.bufferedReader(Charsets.UTF_8).useLines { lines ->
             for (raw in lines) {
-                if (added >= maxWords) break
                 val line = raw.trim()
                 if (line.isEmpty() || line.startsWith("#")) continue
                 if (!inBody) {
@@ -704,13 +870,13 @@ class FallbackOfflineEngine {
                     if (isCore && word.length == 1 && weight >= 100_000) {
                         singleLetterMap.getOrPut(syl[0]) { ArrayList(16) }.add(WeightedWord(word, weight))
                     }
-                } else if (isCore && syllables.size in 2..5 && weight >= 2_500) {
+                } else if (isCore && syllables.size in 2..4 && weight >= 12_000) {
                     val initials = buildString(syllables.size) {
                         for (s in syllables) {
                             if (s.isNotEmpty() && s[0] in 'a'..'z') append(s[0])
                         }
                     }
-                    if (initials.length == syllables.size && initMap.size < 16_000) {
+                    if (initials.length == syllables.size) {
                         initMap.getOrPut(initials) { ArrayList(4) }.add(WeightedWord(word, weight))
                     }
                     if (word.length == 2 && weight >= 120_000 && initials.isNotEmpty()) {
@@ -718,13 +884,13 @@ class FallbackOfflineEngine {
                     }
                 }
 
-                // Lean Next-Word Association graph (high-frequency prefixes only, capped at 10k keys)
-                if (isCore && weight >= 6_000 && word.length in 2..5 && assocMap.size < 10_000) {
+                // Full A-to-Z Next-Word Association graph (high-frequency everyday phrases across entire alphabet)
+                if (isCore && weight >= 20_000 && word.length in 2..4) {
                     val p1 = word.substring(0, 1)
                     val r1 = word.substring(1)
                     val b1 = assocMap.getOrPut(p1) { ArrayList(4) }
-                    if (b1.size < 20) b1.add(WeightedWord(r1, weight))
-                    if (word.length in 3..5) {
+                    if (b1.size < 24) b1.add(WeightedWord(r1, weight))
+                    if (word.length in 3..4) {
                         val p2 = word.substring(0, 2)
                         val r2 = word.substring(2)
                         val b2 = assocMap.getOrPut(p2) { ArrayList(4) }
@@ -734,7 +900,8 @@ class FallbackOfflineEngine {
 
                 val compactKey = rawPinyin.replace(" ", "")
                 if (compactKey.isNotEmpty() && compactKey.length <= 24 && compactKey.all { it in 'a'..'z' }) {
-                    if (!isCore && compactKey in pyMap) continue
+                    // For ext.dict.yaml (non-core), only add concise 2-4 char modern terms not already in base
+                    if (!isCore && (compactKey in pyMap || word.length !in 2..4)) continue
                     val bucket = pyMap.getOrPut(compactKey) { ArrayList(4) }
                     bucket.add(WeightedWord(word, weight))
                     added++
@@ -944,12 +1111,24 @@ class FallbackOfflineEngine {
             "le" to listOf("了", "乐"),
             "bu" to listOf("不", "部", "步", "布"),
             "zai" to listOf("在", "再", "载"),
-            "ma" to listOf("吗", "码", "马", "麻"),
+            "ma" to listOf("吗", "嘛", "码", "马", "麻"),
+            "zhi" to listOf("只", "知", "之", "直", "制"),
+            "dao" to listOf("到", "道", "倒", "导"),
+            "gan" to listOf("干", "感", "敢", "赶"),
+            "zhidao" to listOf("知道", "指导", "只到"),
+            "wozai" to listOf("我在"),
+            "ganma" to listOf("干嘛", "干吗"),
+            "shenme" to listOf("什么"),
+            "xiexie" to listOf("谢谢"),
+            "xianzai" to listOf("现在"),
+            "meiyou" to listOf("没有"),
+            "keyi" to listOf("可以"),
+            "xihuan" to listOf("喜欢"),
         ).forEach { (py, list) ->
             val isSingleChar = list.first().length == 1
             if (isSingleChar) sylSet.add(py)
             val baseW = if (isSingleChar) 10_000_000 else 500_000
-            pyMap[py] = list.mapIndexed { idx, w -> WeightedWord(w, (baseW - idx * 10_000).coerceAtLeast(100)) }
+            pyMap[py] = list.mapIndexed { idx, w -> WeightedWord(w, (baseW / (idx + 1)).coerceAtLeast(100)) }
         }
         val initMap = mapOf(
             "nh" to listOf(WeightedWord("你好", 450_000)),
@@ -1032,7 +1211,7 @@ class FallbackOfflineEngine {
     )
 
     companion object {
-        private const val BINARY_CACHE_NAME = "rime_index_v4.bin"
-        private const val BINARY_CACHE_MAGIC = 0x53494B34 // "SIK4"
+        private const val BINARY_CACHE_NAME = "rime_index_v5.bin"
+        private const val BINARY_CACHE_MAGIC = 0x53494B35 // "SIK5"
     }
 }

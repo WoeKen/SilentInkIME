@@ -16,6 +16,7 @@ import kotlinx.coroutines.withContext
 
 data class KeyProcessResult(
     val committedText: String? = null,
+    val preedit: String = "",
     val consumed: Boolean = false,
 )
 
@@ -152,6 +153,7 @@ class RimeEngine(
                         )
                         return@withLock KeyProcessResult(
                             committedText = state.commit.takeIf { it.isNotEmpty() },
+                            preedit = state.preedit,
                             consumed = true,
                         )
                     }
@@ -161,7 +163,7 @@ class RimeEngine(
                 selectedT9Syllable = null
                 currentAssociations = emptyList()
                 publishState()
-                KeyProcessResult(committedText = null, consumed = true)
+                KeyProcessResult(committedText = null, preedit = _snapshot.value.preedit, consumed = true)
             }
         }
 

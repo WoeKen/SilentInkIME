@@ -236,16 +236,23 @@ fun QwertyAndCodingLayout(
                                     glidePoints.clear()
                                     glidePoints.add(start)
                                     isGlidingActive = false
+                                    var multiTouchDetected = false
 
                                     while (true) {
                                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                        if (event.changes.count { it.pressed } > 1) {
+                                            multiTouchDetected = true
+                                            isGlidingActive = false
+                                            glidePoints.clear()
+                                        }
                                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                         if (!change.pressed) break
+                                        if (multiTouchDetected) continue
                                         val pos = change.position
                                         val dx = abs(pos.x - start.x)
                                         val dy = abs(pos.y - start.y)
 
-                                        if (!isGlidingActive && dx > glideThresholdPx && dx > dy * 1.25f) {
+                                        if (!isGlidingActive && dx > glideThresholdPx && dx > dy * 1.35f) {
                                             isGlidingActive = true
                                             activeOverlay = null
                                         }
@@ -609,7 +616,7 @@ private fun LetterKeyCell(
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    val flickThresholdPx = with(density) { 22.dp.toPx() }
+    val flickThresholdPx = with(density) { 30.dp.toPx() }
     val cancelHoldDxPx = with(density) { 26.dp.toPx() }
     val altStepPx = with(density) { 36.dp.toPx() }
 

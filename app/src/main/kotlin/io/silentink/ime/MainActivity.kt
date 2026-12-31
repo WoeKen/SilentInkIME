@@ -538,8 +538,9 @@ private fun HomeHubScreen(
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = "键盘零联网 · 禁云备份 · ${if (settings.privacy.incognitoMode) "无痕零落盘" else "本地加密学习"}",
+                    text = "键盘零联网 · 禁云备份 · ${if (settings.privacy.incognitoMode) "无痕零落盘" else "本地加密"}",
                     style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
                     color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
                 )
             }
