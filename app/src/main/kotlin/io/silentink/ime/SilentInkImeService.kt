@@ -34,6 +34,11 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import io.silentink.ime.privacy.FieldPrivacyClassifier
 import io.silentink.ime.privacy.FieldPrivacyPolicy
+import io.silentink.ime.privacy.OtpCodeExtractor
+import io.silentink.ime.privacy.OtpSuggestion
+import io.silentink.ime.rime.InlineMathEvaluator
+import io.silentink.ime.rime.InputSchema
+import io.silentink.ime.rime.MathSuggestion
 import io.silentink.ime.ui.EditCommand
 import io.silentink.ime.ui.KeyboardAction
 import io.silentink.ime.ui.KeyboardPanel
@@ -92,6 +97,10 @@ class SilentInkImeService :
     private val handwritingCandidates = MutableStateFlow<List<String>>(emptyList())
     private val toolbarNotice = MutableStateFlow<String?>(null)
     private val undoDeleteBuffer = MutableStateFlow<String?>(null)
+    private val otpSuggestion = MutableStateFlow<OtpSuggestion?>(null)
+    private val mathSuggestion = MutableStateFlow<MathSuggestion?>(null)
+    private var lastBurnedOtpCode: String? = null
+    private var lastEmptySpaceTimestampMs: Long = 0L
     private var noticeJob: Job? = null
     private var currentComposeView: ComposeView? = null
     private val actionQueue = Channel<KeyboardAction>(Channel.UNLIMITED)
@@ -111,6 +120,8 @@ class SilentInkImeService :
                 app.rimeEngine.clearCloudMemoryCache()
                 handwritingCandidates.value = emptyList()
                 undoDeleteBuffer.value = null
+                otpSuggestion.value = null
+                mathSuggestion.value = null
                 serviceScope.launch { app.rimeEngine.clearComposition() }
             }
         }
@@ -207,6 +218,8 @@ class SilentInkImeService :
                 val hwCandidates by handwritingCandidates.collectAsState()
                 val notice by toolbarNotice.collectAsState()
                 val undoPreview by undoDeleteBuffer.collectAsState()
+                val activeOtp by otpSuggestion.collectAsState()
+                val activeMath by mathSuggestion.collectAsState()
 
                 SilentInkKeyboardRoot(
                     snapshot = snapshot,
@@ -223,6 +236,8 @@ class SilentInkImeService :
                     handwritingCandidates = hwCandidates,
                     statusNotice = notice,
                     undoDeletePreview = undoPreview,
+                    otpSuggestion = activeOtp,
+                    mathSuggestion = activeMath,
                     onNavBarColorSync = ::syncNavigationBarColor,
                     onAction = ::handleAction,
                 )
@@ -244,6 +259,9 @@ class SilentInkImeService :
         app.clipboardManager.purgeExpired()
 
         applyFlagSecurePolicy(settings.privacy.shouldApplyFlagSecure(policy))
+        mathSuggestion.value = null
+        lastEmptySpaceTimestampMs = 0L
+        inspectOnDemandOtpFromClipboard(settings, policy)
 
         serviceScope.launch {
             val allowWrite = settings.privacy.canPersistLearning(policy)
@@ -307,6 +325,36 @@ class SilentInkImeService :
         }
     }
 
+    private fun inspectOnDemandOtpFromClipboard(settings: AppSettings, policy: FieldPrivacyPolicy) {
+        if (!settings.ui.smartOtpBannerEnabled || policy.isPasswordField || policy.isHighSensitivityApp) {
+            otpSuggestion.value = null
+            return
+        }
+        val clip = runCatching { systemClipboard.primaryClip }.getOrNull()
+        val text = if (clip != null && clip.itemCount > 0) {
+            runCatching { clip.getItemAt(0).coerceToText(this) }.getOrNull()
+        } else {
+            null
+        }
+        val extracted = OtpCodeExtractor.extract(text)
+        otpSuggestion.value = if (extracted != null && extracted.code != lastBurnedOtpCode) {
+            extracted
+        } else {
+            null
+        }
+    }
+
+    private fun refreshMathSuggestion() {
+        val settings = app.settingsStore.settings.value
+        val policy = fieldPolicy.value
+        if (!settings.ui.inlineCalculatorEnabled || policy.isPasswordField || policy.suppressSuggestions) {
+            mathSuggestion.value = null
+            return
+        }
+        val before = currentInputConnection?.getTextBeforeCursor(36, 0)?.toString().orEmpty()
+        mathSuggestion.value = InlineMathEvaluator.evaluateTrailing(before)
+    }
+
     private fun captureCurrentSystemClipboard() {
         val clip = runCatching { systemClipboard.primaryClip }.getOrNull() ?: return
         if (clip.itemCount == 0) return
@@ -363,10 +411,17 @@ class SilentInkImeService :
         when (action) {
             is KeyboardAction.KeyChar -> {
                 undoDeleteBuffer.value = null
+                mathSuggestion.value = null
+                lastEmptySpaceTimestampMs = 0L
                 val suppress = fieldPolicy.value.suppressSuggestions || fieldPolicy.value.forceAscii
-                val result = app.rimeEngine.processChar(action.ch, suppressSuggestions = suppress)
+                val result = app.rimeEngine.processChar(
+                    ch = action.ch,
+                    suppressSuggestions = suppress,
+                    altChar = action.altChar,
+                )
                 if (result.committedText != null) {
                     currentInputConnection?.commitText(result.committedText, 1)
+                    refreshMathSuggestion()
                 } else {
                     updateComposingDisplay(result.preedit)
                 }
@@ -376,6 +431,7 @@ class SilentInkImeService :
             }
 
             is KeyboardAction.CommitDirect -> {
+                lastEmptySpaceTimestampMs = 0L
                 val snap = app.rimeEngine.snapshot.value
                 if (snap.preedit.isNotEmpty()) {
                     // Chinese punctuation auto-commits top candidate first (e.g., "nihao" + "，" -> "你好，")
@@ -391,6 +447,24 @@ class SilentInkImeService :
                     updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
                 }
                 currentInputConnection?.commitText(action.text, 1)
+                refreshMathSuggestion()
+            }
+
+            is KeyboardAction.ApplyOtpCode -> {
+                lastBurnedOtpCode = action.code
+                otpSuggestion.value = null
+                currentInputConnection?.commitText(action.code, 1)
+                wipeSystemClipboard()
+                showToolbarNotice("已填入验证码并即刻焚毁剪贴板")
+            }
+
+            is KeyboardAction.DismissOtpCode -> {
+                otpSuggestion.value = null
+            }
+
+            is KeyboardAction.ApplyMathResult -> {
+                mathSuggestion.value = null
+                currentInputConnection?.commitText(action.insertText, 1)
             }
 
             is KeyboardAction.GlidePath -> {
@@ -431,6 +505,7 @@ class SilentInkImeService :
                 } else {
                     app.rimeEngine.clearAssociations()
                     currentInputConnection?.deleteSurroundingText(1, 0)
+                    refreshMathSuggestion()
                 }
             }
 
@@ -473,16 +548,41 @@ class SilentInkImeService :
             is KeyboardAction.Space -> {
                 val snap = app.rimeEngine.snapshot.value
                 if (snap.candidates.isNotEmpty()) {
+                    lastEmptySpaceTimestampMs = 0L
                     val committed = app.rimeEngine.selectCandidate(0)
                     if (committed != null) currentInputConnection?.commitText(committed, 1)
                     updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
                 } else if (snap.preedit.isNotEmpty()) {
+                    lastEmptySpaceTimestampMs = 0L
                     val raw = app.rimeEngine.commitRawComposition()
                     if (raw != null) currentInputConnection?.commitText(raw, 1)
                     currentInputConnection?.finishComposingText()
                 } else {
                     app.rimeEngine.clearAssociations()
-                    currentInputConnection?.commitText(" ", 1)
+                    val now = System.currentTimeMillis()
+                    val uiCfg = app.settingsStore.settings.value.ui
+                    val policy = fieldPolicy.value
+                    val canDoubleSpace = uiCfg.doubleSpacePeriodEnabled &&
+                        !policy.isPasswordField &&
+                        !policy.isUriField &&
+                        !policy.isEmailField &&
+                        (now - lastEmptySpaceTimestampMs) in 40L..380L
+
+                    if (canDoubleSpace) {
+                        val before = currentInputConnection?.getTextBeforeCursor(2, 0)?.toString().orEmpty()
+                        if (before.length == 2 && before[1] == ' ' && !before[0].isWhitespace() && before[0] !in AUTO_COMMIT_PUNCTUATION) {
+                            currentInputConnection?.deleteSurroundingText(1, 0)
+                            val period = if (snap.schema == InputSchema.ENGLISH_CODING) ". " else "。"
+                            currentInputConnection?.commitText(period, 1)
+                            lastEmptySpaceTimestampMs = 0L
+                        } else {
+                            currentInputConnection?.commitText(" ", 1)
+                            lastEmptySpaceTimestampMs = now
+                        }
+                    } else {
+                        currentInputConnection?.commitText(" ", 1)
+                        lastEmptySpaceTimestampMs = now
+                    }
                 }
             }
 
@@ -559,6 +659,7 @@ class SilentInkImeService :
 
             is KeyboardAction.DismissAssociations -> {
                 undoDeleteBuffer.value = null
+                mathSuggestion.value = null
                 app.rimeEngine.clearAssociations()
             }
 

@@ -38,8 +38,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import io.silentink.ime.privacy.ClipboardEntry
 import io.silentink.ime.privacy.FieldPrivacyPolicy
+import io.silentink.ime.privacy.OtpSuggestion
 import io.silentink.ime.rime.EngineSnapshot
 import io.silentink.ime.rime.LayoutFamily
+import io.silentink.ime.rime.MathSuggestion
 import io.silentink.ime.voice.VoiceUiState
 
 @Composable
@@ -58,6 +60,8 @@ fun SilentInkKeyboardRoot(
     handwritingCandidates: List<String>,
     statusNotice: String?,
     undoDeletePreview: String? = null,
+    otpSuggestion: OtpSuggestion? = null,
+    mathSuggestion: MathSuggestion? = null,
     onNavBarColorSync: (colorArgb: Int, isLightBackground: Boolean) -> Unit,
     onAction: (KeyboardAction) -> Unit,
 ) {
@@ -143,6 +147,8 @@ fun SilentInkKeyboardRoot(
                     isHighSensitivityApp = fieldPolicy.isHighSensitivityApp,
                     statusNotice = statusNotice,
                     undoDeletePreview = undoDeletePreview,
+                    otpSuggestion = otpSuggestion,
+                    mathSuggestion = mathSuggestion,
                     palette = palette,
                     onAction = dispatchWithFeedback,
                 )
@@ -183,12 +189,14 @@ fun SilentInkKeyboardRoot(
 
                         KeyboardPanel.EMOJI -> EmojiAndSymbolsPanel(
                             startOnSymbols = false,
+                            autoReturnAfterSymbol = uiConfig.autoReturnAfterSymbol,
                             palette = palette,
                             onAction = dispatchWithFeedback,
                         )
 
                         KeyboardPanel.SYMBOLS -> EmojiAndSymbolsPanel(
                             startOnSymbols = true,
+                            autoReturnAfterSymbol = uiConfig.autoReturnAfterSymbol,
                             palette = palette,
                             onAction = dispatchWithFeedback,
                         )

@@ -34,6 +34,10 @@ data class KeyboardUiConfig(
     val keyClickSoundEnabled: Boolean = false,
     val glideTypingEnabled: Boolean = true,
     val flickUpSymbolsEnabled: Boolean = true,
+    val smartOtpBannerEnabled: Boolean = true,
+    val inlineCalculatorEnabled: Boolean = true,
+    val autoReturnAfterSymbol: Boolean = true,
+    val doubleSpacePeriodEnabled: Boolean = true,
     val customPhrases: Map<String, List<String>> = mapOf(
         "yx" to listOf("example@proton.me"),
         "dz" to listOf("自定义常用短语（仅本地加密存储）"),

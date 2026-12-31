@@ -33,6 +33,8 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Stop
@@ -165,11 +167,13 @@ fun ClipboardPanel(
 @Composable
 fun EmojiAndSymbolsPanel(
     startOnSymbols: Boolean,
+    autoReturnAfterSymbol: Boolean = true,
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
     val tabs = listOf("Emoji", "颜文字", "中文标点", "英文符号", "数理箭头")
     var selectedTab by remember { mutableIntStateOf(if (startOnSymbols) 2 else 0) }
+    var keepPanelLocked by remember { mutableStateOf(false) }
 
     val itemsByTab = remember {
         listOf(
@@ -229,6 +233,23 @@ fun EmojiAndSymbolsPanel(
                     )
                 }
             }
+            if (autoReturnAfterSymbol) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (keepPanelLocked) palette.accentKeyBackground else palette.actionKeyBackground)
+                        .clickable { keepPanelLocked = !keepPanelLocked }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (keepPanelLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                        contentDescription = if (keepPanelLocked) "已锁定连打符号" else "点击锁定连打符号",
+                        tint = if (keepPanelLocked) palette.accentKeyText else palette.keyText,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
@@ -254,7 +275,12 @@ fun EmojiAndSymbolsPanel(
                         .height(38.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(palette.keyBackground)
-                        .clickable { onAction(KeyboardAction.CommitDirect(item)) },
+                        .clickable {
+                            onAction(KeyboardAction.CommitDirect(item))
+                            if (autoReturnAfterSymbol && !keepPanelLocked) {
+                                onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
+                            }
+                        },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(

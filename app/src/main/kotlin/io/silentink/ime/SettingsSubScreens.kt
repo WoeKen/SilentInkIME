@@ -416,6 +416,22 @@ internal fun AppearanceSubScreen(
             onUpdateUi { it.copy(flickUpSymbolsEnabled = v) }
         }
         CleanInsetDivider()
+        CleanSwitchRow("验证码一键填入并即焚", "聚焦输入框时本机识别剪贴板验证码，点击后立即焚毁", settings.ui.smartOtpBannerEnabled) { v ->
+            onUpdateUi { it.copy(smartOtpBannerEnabled = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("候选栏随手计算器", "输入如 128*36= 直接在顶栏算出结果（纯离线）", settings.ui.inlineCalculatorEnabled) { v ->
+            onUpdateUi { it.copy(inlineCalculatorEnabled = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("输入符号后自动返回键盘", "面板顶部可随时点击锁定连打", settings.ui.autoReturnAfterSymbol) { v ->
+            onUpdateUi { it.copy(autoReturnAfterSymbol = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("双击空格自动出句号", "中文模式出「。」，英文模式出「. 」", settings.ui.doubleSpacePeriodEnabled) { v ->
+            onUpdateUi { it.copy(doubleSpacePeriodEnabled = v) }
+        }
+        CleanInsetDivider()
         CleanSwitchRow("分层触觉振动", null, settings.ui.hapticFeedbackEnabled) { v ->
             onUpdateUi { it.copy(hapticFeedbackEnabled = v) }
         }

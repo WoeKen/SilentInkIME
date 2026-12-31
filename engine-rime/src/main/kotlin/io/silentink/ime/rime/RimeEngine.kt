@@ -58,6 +58,7 @@ class RimeEngine(
     private var activeCloudResults: List<CandidateItem> = emptyList()
     private var isCloudFetchingNow: Boolean = false
     private var composingBuffer = StringBuilder()
+    private val composingAltChars = ArrayList<Char?>(32)
     private var selectedT9Syllable: String? = null
     private var currentAssociations: List<CandidateItem> = emptyList()
     // Tracks progressive partial commits (e.g. "你知道" + "我在" + "干吗") to auto-learn full self-made phrase
@@ -136,6 +137,7 @@ class RimeEngine(
     suspend fun switchSchema(schema: InputSchema) = mutex.withLock {
         activeSchema = schema
         composingBuffer.clear()
+        composingAltChars.clear()
         selectedT9Syllable = null
         currentAssociations = emptyList()
         if (nativeStarted) {
@@ -162,7 +164,11 @@ class RimeEngine(
         publishState()
     }
 
-    suspend fun processChar(ch: Char, suppressSuggestions: Boolean = false): KeyProcessResult =
+    suspend fun processChar(
+        ch: Char,
+        suppressSuggestions: Boolean = false,
+        altChar: Char? = null,
+    ): KeyProcessResult =
         withContext(Dispatchers.Default) {
             mutex.withLock {
                 if (suppressSuggestions) {
@@ -190,6 +196,7 @@ class RimeEngine(
                 }
 
                 composingBuffer.append(ch)
+                composingAltChars.add(altChar)
                 selectedT9Syllable = null
                 currentAssociations = emptyList()
                 publishState()
@@ -214,6 +221,7 @@ class RimeEngine(
             }
             if (composingBuffer.isNotEmpty()) {
                 composingBuffer.deleteCharAt(composingBuffer.length - 1)
+                if (composingAltChars.isNotEmpty()) composingAltChars.removeAt(composingAltChars.lastIndex)
                 selectedT9Syllable = null
                 publishState()
                 return@withLock true
@@ -247,8 +255,12 @@ class RimeEngine(
 
             val consumeLen = chosen.consumedLength.takeIf { it > 0 } ?: composingBuffer.length
             val consumedCode = composingBuffer.substring(0, minOf(consumeLen, composingBuffer.length))
+            val prevTailBeforeCommit = recentCommittedTail
             if (canWriteLearning && consumedCode.isNotEmpty()) {
                 fallback.recordLearnedWord(consumedCode, chosen.text)
+                if (prevTailBeforeCommit.isNotEmpty()) {
+                    fallback.recordLearnedBigram(prevTailBeforeCommit, chosen.text)
+                }
                 if (consumeLen < composingBuffer.length) {
                     // User selected a partial prefix -> accumulate full phrase for Sogou-style self-made phrase learning
                     pendingPhraseCode.append(consumedCode)
@@ -272,10 +284,12 @@ class RimeEngine(
 
             if (consumeLen >= composingBuffer.length) {
                 composingBuffer.clear()
+                composingAltChars.clear()
                 recentCommittedTail = (recentCommittedTail + chosen.text).takeLast(7)
-                currentAssociations = fallback.predictNextWords(recentCommittedTail)
+                currentAssociations = fallback.predictNextWords(recentCommittedTail, applyLearnedBoost = !incognitoMode)
             } else {
                 composingBuffer.delete(0, consumeLen)
+                repeat(minOf(consumeLen, composingAltChars.size)) { composingAltChars.removeAt(0) }
                 recentCommittedTail = (recentCommittedTail + chosen.text).takeLast(7)
                 currentAssociations = emptyList()
             }
@@ -287,8 +301,12 @@ class RimeEngine(
 
     suspend fun selectAssociation(index: Int): String? = mutex.withLock {
         val chosen = currentAssociations.getOrNull(index) ?: return@withLock null
+        if (canWriteLearning && recentCommittedTail.isNotEmpty()) {
+            fallback.recordLearnedBigram(recentCommittedTail, chosen.text)
+            persistEncryptedLearningAsync()
+        }
         recentCommittedTail = (recentCommittedTail + chosen.text).takeLast(7)
-        currentAssociations = fallback.predictNextWords(recentCommittedTail)
+        currentAssociations = fallback.predictNextWords(recentCommittedTail, applyLearnedBoost = !incognitoMode)
         publishState()
         chosen.text
     }
@@ -329,6 +347,7 @@ class RimeEngine(
             cloudClient.clearMemoryCache()
             fallback.clearLearnedFreqs()
             vault?.deleteEntry(LEARNED_VAULT_KEY)
+            vault?.deleteEntry(LEARNED_BIGRAMS_VAULT_KEY)
             if (nativeStarted) {
                 RimeNativeBridge.shutdown()
                 nativeStarted = false
@@ -371,11 +390,19 @@ class RimeEngine(
 
     private fun loadEncryptedLearningFromVault() {
         val v = vault ?: return
-        val raw = v.readEncrypted(LEARNED_VAULT_KEY) ?: return
-        try {
-            fallback.importLearnedFreqsJson(raw.decodeToString())
-        } finally {
-            DataShredder.wipeBytes(raw)
+        v.readEncrypted(LEARNED_VAULT_KEY)?.let { raw ->
+            try {
+                fallback.importLearnedFreqsJson(raw.decodeToString())
+            } finally {
+                DataShredder.wipeBytes(raw)
+            }
+        }
+        v.readEncrypted(LEARNED_BIGRAMS_VAULT_KEY)?.let { rawBg ->
+            try {
+                fallback.importLearnedBigramsJson(rawBg.decodeToString())
+            } finally {
+                DataShredder.wipeBytes(rawBg)
+            }
         }
     }
 
@@ -387,6 +414,12 @@ class RimeEngine(
                 v.writeEncrypted(LEARNED_VAULT_KEY, bytes)
             } finally {
                 DataShredder.wipeBytes(bytes)
+            }
+            val bgBytes = fallback.exportLearnedBigramsJson().encodeToByteArray()
+            try {
+                v.writeEncrypted(LEARNED_BIGRAMS_VAULT_KEY, bgBytes)
+            } finally {
+                DataShredder.wipeBytes(bgBytes)
             }
         }
     }
@@ -403,6 +436,7 @@ class RimeEngine(
         if (nativeStarted) RimeNativeBridge.clearComposition()
         cancelCloudLookupLocked()
         composingBuffer.clear()
+        composingAltChars.clear()
         pendingPhraseCode.clear()
         pendingPhraseText.clear()
         recentCommittedTail = ""
@@ -419,22 +453,22 @@ class RimeEngine(
             selectedT9Syllable = selectedT9Syllable,
             applyLearnedBoost = !incognitoMode,
             prevContext = recentCommittedTail,
+            altChars = if (activeSchema == InputSchema.PINYIN_26) composingAltChars.toList() else emptyList(),
         )
 
-        val eligibleForCloud = cloudAllowedForCurrentField &&
-            !incognitoMode &&
-            cloudProvider != CloudProvider.OFF &&
-            activeSchema == InputSchema.PINYIN_26 &&
-            selectedT9Syllable == null &&
-            raw.length in 3..48 &&
-            raw.all { it in 'a'..'z' }
+        val cloudQuery = if (cloudAllowedForCurrentField && !incognitoMode && cloudProvider != CloudProvider.OFF) {
+            fallback.resolveCloudPinyinQuery(raw, activeSchema, selectedT9Syllable)
+        } else {
+            null
+        }
 
-        val mergedCandidates = if (eligibleForCloud) {
-            if (activeCloudQuery == raw && activeCloudResults.isNotEmpty()) {
+        val mergedCandidates = if (cloudQuery != null) {
+            val cacheKey = "${activeSchema.name}:$raw:$cloudQuery"
+            if (activeCloudQuery == cacheKey && activeCloudResults.isNotEmpty()) {
                 mergeCloudCandidates(offlineCands, activeCloudResults, raw.length)
             } else {
-                if (activeCloudQuery != raw) {
-                    scheduleCloudLookupLocked(raw, cloudProvider)
+                if (activeCloudQuery != cacheKey) {
+                    scheduleCloudLookupLocked(raw = raw, cacheKey = cacheKey, cloudPinyin = cloudQuery, provider = cloudProvider)
                 }
                 offlineCands
             }
@@ -467,21 +501,33 @@ class RimeEngine(
         )
     }
 
-    private fun scheduleCloudLookupLocked(query: String, provider: CloudProvider) {
+    private fun scheduleCloudLookupLocked(
+        raw: String,
+        cacheKey: String,
+        cloudPinyin: String,
+        provider: CloudProvider,
+    ) {
         activeCloudJob?.cancel()
-        activeCloudQuery = query
+        activeCloudQuery = cacheKey
         activeCloudResults = emptyList()
         isCloudFetchingNow = true
         activeCloudJob = bgScope.launch {
             delay(CLOUD_DEBOUNCE_MS)
-            val fetched = cloudClient.fetchCandidates(query, provider, maxResults = 5)
+            val fetched = cloudClient.fetchCandidates(cloudPinyin, provider, maxResults = 5).map { item ->
+                // Map full-span cloud match back to raw buffer length (handles T9 digits & Shuangpin cleanly)
+                if (item.consumedLength >= cloudPinyin.length) {
+                    item.copy(consumedLength = raw.length)
+                } else {
+                    item
+                }
+            }
             mutex.withLock {
-                if (composingBuffer.toString() == query &&
+                if (composingBuffer.toString() == raw &&
                     cloudAllowedForCurrentField &&
                     !incognitoMode &&
                     cloudProvider != CloudProvider.OFF
                 ) {
-                    activeCloudQuery = query
+                    activeCloudQuery = cacheKey
                     activeCloudResults = fetched
                     isCloudFetchingNow = false
                     publishState()
@@ -538,6 +584,7 @@ class RimeEngine(
     companion object {
         private const val KEY_BACKSPACE = 0xff08
         private const val LEARNED_VAULT_KEY = "silentink_learned_freqs.enc"
+        private const val LEARNED_BIGRAMS_VAULT_KEY = "silentink_learned_bigrams.enc"
         private const val CLOUD_DEBOUNCE_MS = 110L
     }
 }

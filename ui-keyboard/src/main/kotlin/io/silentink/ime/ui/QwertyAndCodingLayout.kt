@@ -122,6 +122,57 @@ private val ROW_3 = listOf(
     KeySpec('m', "?", listOf("?", "？", "¿")),
 )
 
+private data class SpatialNeighbors(val left: Char?, val right: Char?, val up: Char?, val down: Char?)
+
+/** Physical QWERTY key border adjacency map for spatial probability error correction. */
+private val QWERTY_SPATIAL_MAP: Map<Char, SpatialNeighbors> = mapOf(
+    'q' to SpatialNeighbors(null, 'w', null, 'a'),
+    'w' to SpatialNeighbors('q', 'e', null, 's'),
+    'e' to SpatialNeighbors('w', 'r', null, 'd'),
+    'r' to SpatialNeighbors('e', 't', null, 'f'),
+    't' to SpatialNeighbors('r', 'y', null, 'g'),
+    'y' to SpatialNeighbors('t', 'u', null, 'h'),
+    'u' to SpatialNeighbors('y', 'i', null, 'j'),
+    'i' to SpatialNeighbors('u', 'o', null, 'k'),
+    'o' to SpatialNeighbors('i', 'p', null, 'l'),
+    'p' to SpatialNeighbors('o', null, null, 'l'),
+    'a' to SpatialNeighbors(null, 's', 'q', 'z'),
+    's' to SpatialNeighbors('a', 'd', 'w', 'x'),
+    'd' to SpatialNeighbors('s', 'f', 'e', 'c'),
+    'f' to SpatialNeighbors('d', 'g', 'r', 'v'),
+    'g' to SpatialNeighbors('f', 'h', 't', 'b'),
+    'h' to SpatialNeighbors('g', 'j', 'y', 'n'),
+    'j' to SpatialNeighbors('h', 'k', 'u', 'm'),
+    'k' to SpatialNeighbors('j', 'l', 'i', 'm'),
+    'l' to SpatialNeighbors('k', null, 'o', null),
+    'z' to SpatialNeighbors(null, 'x', 'a', null),
+    'x' to SpatialNeighbors('z', 'c', 's', null),
+    'c' to SpatialNeighbors('x', 'v', 'd', null),
+    'v' to SpatialNeighbors('c', 'b', 'f', null),
+    'b' to SpatialNeighbors('v', 'n', 'g', null),
+    'n' to SpatialNeighbors('b', 'm', 'h', null),
+    'm' to SpatialNeighbors('n', null, 'j', null),
+)
+
+private fun resolveSpatialBorderNeighbor(
+    primary: Char,
+    localX: Float,
+    localY: Float,
+    width: Float,
+    height: Float,
+): Char? {
+    val nb = QWERTY_SPATIAL_MAP[primary] ?: return null
+    val normX = (localX / width).coerceIn(0f, 1f)
+    val normY = (localY / height).coerceIn(0f, 1f)
+    return when {
+        normX <= 0.24f && nb.left != null -> nb.left
+        normX >= 0.76f && nb.right != null -> nb.right
+        normY <= 0.20f && nb.up != null -> nb.up
+        normY >= 0.80f && nb.down != null -> nb.down
+        else -> null
+    }
+}
+
 private val CODING_EXTRA_ROW = listOf(
     "Tab", "{", "}", "[", "]", "(", ")", "<", ">", "=", "|", "/", "\\", "`",
 )
@@ -731,7 +782,16 @@ private fun LetterKeyCell(
                         when {
                             menuOpen -> onAction(KeyboardAction.CommitDirect(spec.longPressAlts[altIdx]))
                             isFlick -> onAction(KeyboardAction.CommitDirect(spec.flickSymbol))
-                            else -> onAction(KeyboardAction.KeyChar(displayChar))
+                            else -> {
+                                val w = keyCoords?.size?.width?.toFloat() ?: 0f
+                                val h = keyCoords?.size?.height?.toFloat() ?: 0f
+                                val spatialAlt = if (!isUpper && w > 0f && h > 0f) {
+                                    resolveSpatialBorderNeighbor(spec.primary, startPos.x, startPos.y, w, h)
+                                } else {
+                                    null
+                                }
+                                onAction(KeyboardAction.KeyChar(displayChar, altChar = spatialAlt))
+                            }
                         }
                     }
                 }

@@ -61,6 +61,7 @@ class FallbackOfflineEngine {
 
     private val customEntries = ConcurrentHashMap<String, List<String>>()
     private val learnedFreqs = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
+    private val learnedBigrams = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
     private val json = Json { ignoreUnknownKeys = true }
 
     @Volatile
@@ -150,9 +151,42 @@ class FallbackOfflineEngine {
 
     fun clearLearnedFreqs() {
         learnedFreqs.clear()
+        learnedBigrams.clear()
     }
 
-    /** Removes a wrongly learned word from all learned code buckets (triggered by long-pressing a candidate). */
+    /** Records a personal word-to-word Bigram transition (RAM + encrypted vault only when learning is enabled). */
+    fun recordLearnedBigram(prevContext: String, nextWord: String) {
+        val cleanPrev = prevContext.trim()
+        val cleanNext = nextWord.trim()
+        if (cleanPrev.isEmpty() || cleanNext.isEmpty() || cleanNext.length > 8) return
+        val keys = LinkedHashSet<String>()
+        if (cleanPrev.length in 1..4) keys.add(cleanPrev)
+        if (cleanPrev.length > 2) keys.add(cleanPrev.takeLast(2))
+        if (cleanPrev.length > 1) keys.add(cleanPrev.takeLast(1))
+        for (k in keys) {
+            val bucket = learnedBigrams.getOrPut(k) { ConcurrentHashMap() }
+            bucket[cleanNext] = (bucket[cleanNext] ?: 0) + 1
+        }
+    }
+
+    fun exportLearnedBigramsJson(): String {
+        val plainMap = learnedBigrams.mapValues { (_, inner) -> inner.toMap() }
+        return json.encodeToString(plainMap)
+    }
+
+    fun importLearnedBigramsJson(raw: String) {
+        runCatching {
+            val decoded = json.decodeFromString<Map<String, Map<String, Int>>>(raw)
+            learnedBigrams.clear()
+            decoded.forEach { (prev, inner) ->
+                val map = ConcurrentHashMap<String, Int>()
+                map.putAll(inner)
+                learnedBigrams[prev] = map
+            }
+        }
+    }
+
+    /** Removes a wrongly learned word from all learned code & bigram buckets (triggered by long-pressing a candidate). */
     fun forgetLearnedWord(word: String): Boolean {
         if (word.isBlank()) return false
         var removed = false
@@ -162,6 +196,13 @@ class FallbackOfflineEngine {
             if (entry.value.remove(word) != null) {
                 removed = true
                 if (entry.value.isEmpty()) iter.remove()
+            }
+        }
+        val bIter = learnedBigrams.entries.iterator()
+        while (bIter.hasNext()) {
+            val entry = bIter.next()
+            if (entry.value.remove(word) != null && entry.value.isEmpty()) {
+                bIter.remove()
             }
         }
         return removed
@@ -177,11 +218,29 @@ class FallbackOfflineEngine {
         customEntries.clear()
     }
 
-    fun predictNextWords(lastCommitted: String, maxResults: Int = 10): List<CandidateItem> {
+    fun predictNextWords(
+        lastCommitted: String,
+        maxResults: Int = 10,
+        applyLearnedBoost: Boolean = true,
+    ): List<CandidateItem> {
         val clean = lastCommitted.trim()
         if (clean.isEmpty()) return emptyList()
         val snap = index
         val out = LinkedHashSet<String>()
+
+        // 0. Personal AES-256 encrypted Bigram habits first (adapts to the user's own speaking style!)
+        if (applyLearnedBoost && learnedBigrams.isNotEmpty()) {
+            val maxLook = minOf(clean.length, 4)
+            for (len in maxLook downTo 1) {
+                val suf = clean.takeLast(len)
+                learnedBigrams[suf]?.entries
+                    ?.sortedByDescending { it.value }
+                    ?.take(4)
+                    ?.forEach { (w, _) ->
+                        if (out.size < maxResults) out.add(w)
+                    }
+            }
+        }
 
         // 1. Statistical Bigram spoken/literary core predictions (highest relevance)
         ChineseBigramPack.getTopNextWords(clean).forEach {
@@ -237,6 +296,7 @@ class FallbackOfflineEngine {
         selectedT9Syllable: String? = null,
         applyLearnedBoost: Boolean = true,
         prevContext: String = "",
+        altChars: List<Char?> = emptyList(),
     ): Pair<List<CandidateItem>, List<String>> {
         if (buffer.isEmpty()) return emptyList<CandidateItem>() to emptyList()
         val snap = index
@@ -268,7 +328,13 @@ class FallbackOfflineEngine {
             }
 
             InputSchema.PINYIN_T9 -> {
-                val (t9Cands, syllables) = decodeT9Sentence(snap, lower, selectedT9Syllable)
+                val (t9Cands, syllables) = decodeT9Sentence(
+                    snap = snap,
+                    digits = lower,
+                    selectedSyllable = selectedT9Syllable,
+                    prevContext = prevContext,
+                    applyLearnedBoost = applyLearnedBoost,
+                )
                 t9Cands.forEach { out.add(it) }
                 return out.toList() to syllables
             }
@@ -315,9 +381,25 @@ class FallbackOfflineEngine {
 
             InputSchema.SHUANGPIN_FLYPY, InputSchema.SHUANGPIN_MSPY, InputSchema.SHUANGPIN_ZRM -> {
                 val expanded = expandShuangpin(lower, schema)
-                lookupFullPinyin(snap, expanded, rawBufferLen = buffer.length, out = out, allowPartialPrefix = false)
+                lookupFullPinyin(
+                    snap = snap,
+                    query = expanded,
+                    rawBufferLen = buffer.length,
+                    out = out,
+                    allowPartialPrefix = false,
+                    prevContext = prevContext,
+                    applyLearnedBoost = applyLearnedBoost,
+                )
                 if (expanded != lower) {
-                    lookupFullPinyin(snap, lower, rawBufferLen = buffer.length, out = out, allowPartialPrefix = false)
+                    lookupFullPinyin(
+                        snap = snap,
+                        query = lower,
+                        rawBufferLen = buffer.length,
+                        out = out,
+                        allowPartialPrefix = false,
+                        prevContext = prevContext,
+                        applyLearnedBoost = applyLearnedBoost,
+                    )
                 }
                 out.add(CandidateItem(buffer, "", CandidateSource.FALLBACK_OFFLINE, buffer.length))
                 return out.toList() to emptyList()
@@ -331,6 +413,8 @@ class FallbackOfflineEngine {
                     out = out,
                     allowPartialPrefix = true,
                     prevContext = prevContext,
+                    applyLearnedBoost = applyLearnedBoost,
+                    altChars = altChars,
                 )
                 // Sogou-style dynamic local date / time / weekday candidates (100% offline Calendar)
                 buildDynamicDateTimeCandidates(lower, buffer.length).forEach { out.add(it) }
@@ -360,6 +444,8 @@ class FallbackOfflineEngine {
         out: LinkedHashSet<CandidateItem>,
         allowPartialPrefix: Boolean,
         prevContext: String = "",
+        applyLearnedBoost: Boolean = true,
+        altChars: List<Char?> = emptyList(),
     ) {
         val seenTexts = HashSet<String>(out.map { it.text })
         fun addUnique(text: String, comment: String, consumedLen: Int) {
@@ -375,8 +461,24 @@ class FallbackOfflineEngine {
             return
         }
 
+        // Spatial touch coordinate error correction (v2.1.0):
+        // When user's thumb landed near a key border (altChars[i] != null), evaluate spatial neighbor queries!
+        val spatialRepairs = if (altChars.size == query.length && query.length in 3..28 && altChars.any { it != null }) {
+            evaluateSpatialRepairs(snap, query, altChars, prevContext, applyLearnedBoost)
+        } else {
+            emptyList()
+        }
+
         val variants = generateFuzzyVariants(query)
         var exactTopWord: String? = null
+        val exactHits = snap.pinyinIndex[query]
+        // If literal query has NO exact hit (or very weak hit) and a strong spatial border correction exists, promote it!
+        val topSpatial = spatialRepairs.firstOrNull()
+        val literalExactWeight = exactHits?.firstOrNull()?.weight ?: 0
+        if (topSpatial != null && literalExactWeight < 8_000 && topSpatial.score > -14.0) {
+            addUnique(topSpatial.text, "", rawBufferLen)
+        }
+
         for (variant in variants) {
             val tag = if (variant == query) "" else "模糊"
             val hits = snap.pinyinIndex[variant]
@@ -432,12 +534,24 @@ class FallbackOfflineEngine {
         }
 
         if (query.length in 3..48) {
-            val beamSentences = beamViterbiDecode(snap, query, beamWidth = 6, prevContext = prevContext)
+            val beamSentences = beamViterbiDecode(
+                snap = snap,
+                query = query,
+                beamWidth = 6,
+                prevContext = prevContext,
+                applyLearnedBoost = applyLearnedBoost,
+            )
             if (cleanlySegmentable) {
+                val literalTopScore = beamSentences.firstOrNull()?.score ?: Double.NEGATIVE_INFINITY
+                // If spatial neighbor repair beats literal Beam by a clear margin (+3.2 log-prob), surface it at #1!
+                if (topSpatial != null && topSpatial.score > literalTopScore + 3.2) {
+                    addUnique(topSpatial.text, "", rawBufferLen)
+                }
                 // 1. Place top 3 full-sentence decodings first (e.g. 干嘛 + 干吗 variants)
                 beamSentences.take(3).forEach { sent ->
                     addUnique(sent.text, "", rawBufferLen)
                 }
+                spatialRepairs.take(2).forEach { sp -> addUnique(sp.text, "", rawBufferLen) }
                 // 1b. Inline typo fragment repair inside cleanly-segmentable sentences
                 //     (e.g. "nizaisheme" -> "nizaishenme" -> "你在什么")
                 if (query.length >= 6) {
@@ -445,7 +559,7 @@ class FallbackOfflineEngine {
                         if (query.contains(badFrag)) {
                             val patched = query.replace(badFrag, goodFrag)
                             if (patched.length <= 48) {
-                                beamViterbiDecode(snap, patched, beamWidth = 2, prevContext = prevContext)
+                                beamViterbiDecode(snap, patched, beamWidth = 2, prevContext = prevContext, applyLearnedBoost = applyLearnedBoost)
                                     .take(1)
                                     .forEach { addUnique(it.text, "", rawBufferLen) }
                             }
@@ -454,12 +568,13 @@ class FallbackOfflineEngine {
                     }
                 }
             } else {
-                // 1. Place top 1 literal decoding, then immediately surface cleanly-segmentable typo repairs
+                // 1. Prioritize spatial border repairs first when literal input isn't cleanly segmentable
+                spatialRepairs.take(2).forEach { sp -> addUnique(sp.text, "", rawBufferLen) }
                 beamSentences.take(1).forEach { sent ->
                     addUnique(sent.text, "", rawBufferLen)
                 }
                 for (repaired in generateTypoRepairs(snap, query)) {
-                    val repairedSentences = beamViterbiDecode(snap, repaired, beamWidth = 3, prevContext = prevContext)
+                    val repairedSentences = beamViterbiDecode(snap, repaired, beamWidth = 3, prevContext = prevContext, applyLearnedBoost = applyLearnedBoost)
                     repairedSentences.take(2).forEach { sent ->
                         addUnique(sent.text, "", rawBufferLen)
                     }
@@ -709,11 +824,48 @@ class FallbackOfflineEngine {
         return ranked.take(4).map { it.text }
     }
 
+    private fun evaluateSpatialRepairs(
+        snap: DictIndexSnapshot,
+        query: String,
+        altChars: List<Char?>,
+        prevContext: String,
+        applyLearnedBoost: Boolean,
+    ): List<BeamState> {
+        val repairedQueries = LinkedHashSet<String>()
+        for (i in query.indices) {
+            val alt = altChars[i]?.lowercaseChar() ?: continue
+            if (alt == query[i] || alt !in 'a'..'z') continue
+            val chars = query.toCharArray()
+            chars[i] = alt
+            val candidateQuery = String(chars)
+            if (candidateQuery in snap.pinyinIndex || isCleanlySegmentable(snap, candidateQuery)) {
+                repairedQueries.add(candidateQuery)
+                if (repairedQueries.size >= 4) break
+            }
+        }
+        if (repairedQueries.isEmpty()) return emptyList()
+
+        val scored = ArrayList<BeamState>(repairedQueries.size * 2)
+        for (rq in repairedQueries) {
+            val exact = snap.pinyinIndex[rq]?.firstOrNull()
+            if (exact != null) {
+                val sc = computeTokenLogScore(exact.text, exact.weight, isInitial = false, isSingleInitial = false)
+                scored.add(BeamState(exact.text, sc, listOf(exact.text), listOf(rq.length)))
+            } else {
+                beamViterbiDecode(snap, rq, beamWidth = 2, prevContext = prevContext, applyLearnedBoost = applyLearnedBoost)
+                    .firstOrNull()
+                    ?.let { scored.add(it) }
+            }
+        }
+        return scored.sortedByDescending { it.score }.distinctBy { it.text }.take(2)
+    }
+
     private fun beamViterbiDecode(
         snap: DictIndexSnapshot,
         query: String,
         beamWidth: Int = 6,
         prevContext: String = "",
+        applyLearnedBoost: Boolean = true,
     ): List<BeamState> {
         val n = query.length
         val beams = Array<MutableList<BeamState>>(n + 1) { ArrayList(beamWidth + 4) }
@@ -736,6 +888,12 @@ class FallbackOfflineEngine {
                 val spanLen = j - i
 
                 var matches: List<WeightedWord>? = snap.pinyinIndex[sub]?.take(3)
+                // Seamless Mixed Chinese-English sentence decoding (e.g. "woqugithubkan" -> "我去GitHub看")
+                if (matches.isNullOrEmpty() && spanLen in 2..12 && sub !in snap.validSyllables) {
+                    mixedEnglishCasingMap[sub]?.let { enTerm ->
+                        matches = listOf(WeightedWord(enTerm, 650_000))
+                    }
+                }
                 if (matches.isNullOrEmpty() && fuzzyConfig.enabled && spanLen <= 8) {
                     val fuzzy = generateFuzzyVariants(sub)
                     for (fv in fuzzy) {
@@ -786,12 +944,12 @@ class FallbackOfflineEngine {
 
                     for (prev in currStates) {
                         val assocBonus = if (prev.segments.isNotEmpty()) {
-                            computeBigramTransitionBonus(snap, prev.segments.last(), cand.text)
+                            computeBigramTransitionBonus(snap, prev.segments.last(), cand.text, applyLearnedBoost)
                         } else if (ctxSuffixes.isNotEmpty()) {
                             // Cross-commit contextual Bigram LM boost (e.g. committed "老叟" -> typing "xiwantong" boosts "戏顽童"!)
                             var bestBoost = 0.0
                             for (suf in ctxSuffixes) {
-                                val b = computeBigramTransitionBonus(snap, suf, cand.text)
+                                val b = computeBigramTransitionBonus(snap, suf, cand.text, applyLearnedBoost)
                                 if (b > bestBoost) bestBoost = b
                                 if (bestBoost >= 4.2) break
                             }
@@ -846,7 +1004,17 @@ class FallbackOfflineEngine {
         snap: DictIndexSnapshot,
         prevWord: String,
         nextWord: String,
+        applyLearnedBoost: Boolean = true,
     ): Double {
+        // 0. Personal encrypted Bigram learning (strongest priority when non-incognito)
+        if (applyLearnedBoost && learnedBigrams.isNotEmpty()) {
+            val personalCount = learnedBigrams[prevWord]?.get(nextWord)
+                ?: if (prevWord.length > 2) learnedBigrams[prevWord.takeLast(2)]?.get(nextWord) else null
+            if (personalCount != null && personalCount > 0) {
+                return (2.6 + 0.65 * ln(personalCount.toDouble() + 1.0)).coerceAtMost(5.0)
+            }
+        }
+
         // 1. Handcrafted statistical spoken/literary Bigram core P(nextWord | prevWord)
         val coreBoost = ChineseBigramPack.getBigramBonus(prevWord, nextWord).toDouble()
         if (coreBoost > 0.0) return coreBoost
@@ -939,10 +1107,41 @@ class FallbackOfflineEngine {
         return variants.toList()
     }
 
+    /** Resolves the highest-scoring full pinyin string for T9 digits or Shuangpin so Cloud Pinyin works seamlessly across all Chinese layouts! */
+    fun resolveCloudPinyinQuery(buffer: String, schema: InputSchema, selectedT9Syllable: String?): String? {
+        val lower = buffer.lowercase()
+        return when (schema) {
+            InputSchema.PINYIN_26 -> if (lower.length in 3..48 && lower.all { it in 'a'..'z' }) lower else null
+            InputSchema.SHUANGPIN_FLYPY, InputSchema.SHUANGPIN_MSPY, InputSchema.SHUANGPIN_ZRM -> {
+                if (lower.length in 4..32 && lower.all { it in 'a'..'z' }) {
+                    expandShuangpin(lower, schema).takeIf { it.length in 3..48 && it.all { c -> c in 'a'..'z' } }
+                } else {
+                    null
+                }
+            }
+            InputSchema.PINYIN_T9 -> {
+                if (lower.length !in 4..36 || !lower.all { it in '2'..'9' }) return null
+                val snap = index
+                val t9Map = buildT9SyllableMap(snap)
+                val paths = if (!selectedT9Syllable.isNullOrBlank()) {
+                    val selLen = selectedT9Syllable.length.coerceAtMost(lower.length)
+                    if (selLen == lower.length) listOf(selectedT9Syllable)
+                    else expandT9DigitPaths(t9Map, lower.substring(selLen), maxPaths = 6).map { selectedT9Syllable + it }
+                } else {
+                    expandT9DigitPaths(t9Map, lower, maxPaths = 8)
+                }
+                paths.firstOrNull { it.length in 3..48 && it.all { c -> c in 'a'..'z' } }
+            }
+            else -> null
+        }
+    }
+
     private fun decodeT9Sentence(
         snap: DictIndexSnapshot,
         digits: String,
         selectedSyllable: String?,
+        prevContext: String = "",
+        applyLearnedBoost: Boolean = true,
     ): Pair<List<CandidateItem>, List<String>> {
         if (digits.isEmpty() || !digits.all { it in '2'..'9' }) {
             return emptyList<CandidateItem>() to emptyList()
@@ -979,7 +1178,7 @@ class FallbackOfflineEngine {
                     val fullPy = selectedSyllable + restPy
                     snap.pinyinIndex[fullPy]?.take(4)?.forEach { addUnique(it.text, "", digits.length) }
                     if (fullPy.length >= 3) {
-                        beamViterbiDecode(snap, fullPy, beamWidth = 2).forEach {
+                        beamViterbiDecode(snap, fullPy, beamWidth = 3, prevContext = prevContext, applyLearnedBoost = applyLearnedBoost).forEach {
                             addUnique(it.text, "", digits.length)
                         }
                     }
@@ -991,22 +1190,23 @@ class FallbackOfflineEngine {
             return out.toList() to firstSyllables.take(16).toList()
         }
 
-        // Full multi-syllable T9 Beam decoding (e.g. "64426" -> "nihao" -> "你好", "944326" -> "知道")
-        val pinyinPaths = expandT9DigitPaths(t9Map, digits, maxPaths = 10)
+        // Full multi-syllable T9 Beam decoding with Bigram & Personal Habit Boost (up to 36 digits!)
+        val pinyinPaths = expandT9DigitPaths(t9Map, digits, maxPaths = 12)
         val scoredFull = ArrayList<Pair<String, Double>>()
         for (py in pinyinPaths) {
             val direct = snap.pinyinIndex[py]
             if (!direct.isNullOrEmpty()) {
                 direct.take(3).forEach { w ->
-                    scoredFull.add(w.text to computeTokenLogScore(w.text, w.weight, isInitial = false, isSingleInitial = false))
+                    val ctxBonus = if (prevContext.isNotEmpty()) computeBigramTransitionBonus(snap, prevContext, w.text, applyLearnedBoost) else 0.0
+                    scoredFull.add(w.text to (computeTokenLogScore(w.text, w.weight, isInitial = false, isSingleInitial = false) + ctxBonus))
                 }
             } else if (py.length >= 3) {
-                beamViterbiDecode(snap, py, beamWidth = 2).forEach { b ->
+                beamViterbiDecode(snap, py, beamWidth = 3, prevContext = prevContext, applyLearnedBoost = applyLearnedBoost).forEach { b ->
                     scoredFull.add(b.text to b.score)
                 }
             }
         }
-        scoredFull.sortedByDescending { it.second }.take(10).forEach { (text, _) ->
+        scoredFull.sortedByDescending { it.second }.take(12).forEach { (text, _) ->
             addUnique(text, "", digits.length)
         }
 
@@ -1043,7 +1243,7 @@ class FallbackOfflineEngine {
         maxPaths: Int,
     ): List<String> {
         val n = digits.length
-        if (n == 0 || n > 24) return emptyList()
+        if (n == 0 || n > 36) return emptyList()
         val dp = Array<MutableList<String>>(n + 1) { ArrayList(maxPaths) }
         dp[0].add("")
         for (i in 0 until n) {
@@ -1685,9 +1885,20 @@ class FallbackOfflineEngine {
         "ppt" to "PPT", "word" to "Word", "excel" to "Excel", "vpn" to "VPN",
         "ai" to "AI", "api" to "API", "url" to "URL", "http" to "HTTP", "https" to "HTTPS",
         "json" to "JSON", "linux" to "Linux", "windows" to "Windows", "mac" to "Mac",
+        "macbook" to "MacBook", "airpods" to "AirPods",
         "iphone" to "iPhone", "ipad" to "iPad", "wechat" to "WeChat", "qq" to "QQ",
         "bug" to "Bug", "demo" to "Demo", "sdk" to "SDK", "cpu" to "CPU", "gpu" to "GPU",
-        "usb" to "USB", "ssh" to "SSH", "dns" to "DNS", "ip" to "IP", "qr" to "QR",
+        "ram" to "RAM", "ssd" to "SSD", "usb" to "USB", "ssh" to "SSH", "dns" to "DNS",
+        "ip" to "IP", "qr" to "QR", "git" to "Git", "ui" to "UI", "ux" to "UX",
+        "ide" to "IDE", "html" to "HTML", "css" to "CSS", "sql" to "SQL",
+        "python" to "Python", "kotlin" to "Kotlin", "java" to "Java", "docker" to "Docker",
+        "vscode" to "VSCode", "clash" to "Clash", "telegram" to "Telegram", "tg" to "TG",
+        "google" to "Google", "youtube" to "YouTube", "reddit" to "Reddit", "twitter" to "Twitter",
+        "discord" to "Discord", "notion" to "Notion", "figma" to "Figma", "bilibili" to "Bilibili",
+        "tiktok" to "TikTok", "steam" to "Steam", "switch" to "Switch", "ps5" to "PS5",
+        "chatgpt" to "ChatGPT", "gemini" to "Gemini", "claude" to "Claude", "deepseek" to "DeepSeek",
+        "vip" to "VIP", "kfc" to "KFC", "nba" to "NBA", "ceo" to "CEO", "hr" to "HR",
+        "kpi" to "KPI", "offer" to "Offer", "ddl" to "DDL", "lol" to "LOL",
     )
 
     private val offlineEmojiMap: Map<String, List<String>> = mapOf(

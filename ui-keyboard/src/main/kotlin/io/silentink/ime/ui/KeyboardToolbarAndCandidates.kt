@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.EmojiEmotions
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pin
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -40,8 +42,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.silentink.ime.privacy.OtpSuggestion
 import io.silentink.ime.rime.CandidateSource
 import io.silentink.ime.rime.EngineSnapshot
+import io.silentink.ime.rime.MathSuggestion
 
 /**
  * Minimalist 6-control toolbar + spaced-syllable candidate strip + cloud badges + offline next-word association bar (v2.0.0).
@@ -56,6 +60,8 @@ fun KeyboardToolbarAndCandidates(
     isHighSensitivityApp: Boolean,
     statusNotice: String?,
     undoDeletePreview: String?,
+    otpSuggestion: OtpSuggestion? = null,
+    mathSuggestion: MathSuggestion? = null,
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
@@ -219,6 +225,125 @@ fun KeyboardToolbarAndCandidates(
                                 modifier = Modifier.size(20.dp),
                             )
                         }
+                    }
+                }
+            }
+
+            mathSuggestion != null && !isPasswordMuted -> {
+                // Offline inline calculator result bar (e.g. "128*36  =  4608")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.keyBackground)
+                            .clickable { onAction(KeyboardAction.ApplyMathResult(mathSuggestion.insertText)) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Calculate,
+                            contentDescription = "随手算",
+                            tint = palette.accentKeyBackground,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "${mathSuggestion.expression} = ${mathSuggestion.resultText}",
+                            color = palette.accentKeyBackground,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "点击填入",
+                            color = palette.keySubText,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onAction(KeyboardAction.DismissAssociations) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭",
+                            tint = palette.keySubText,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            otpSuggestion != null && activePanel == KeyboardPanel.KEYBOARD -> {
+                // Local RAM-only OTP one-tap fill & burn-after-paste banner
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.incognitoBadgeBg)
+                            .clickable { onAction(KeyboardAction.ApplyOtpCode(otpSuggestion.code)) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Pin,
+                            contentDescription = otpSuggestion.label,
+                            tint = palette.incognitoBadgeFg,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "${otpSuggestion.label} ${otpSuggestion.code}",
+                            color = palette.incognitoBadgeFg,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "点击填入并即焚",
+                            color = palette.incognitoBadgeFg.copy(alpha = 0.8f),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onAction(KeyboardAction.DismissOtpCode) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "忽略验证码",
+                            tint = palette.keySubText,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             }

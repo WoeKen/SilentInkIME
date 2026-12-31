@@ -237,6 +237,34 @@ class FallbackOfflineEngineTest {
             assertTrue(engine.decode("nihao", InputSchema.PINYIN_26).first.any { it.text == "错词测试" })
             assertTrue(engine.forgetLearnedWord("错词测试"))
             assertTrue(engine.decode("nihao", InputSchema.PINYIN_26).first.none { it.text == "错词测试" })
+
+            // 9. v2.1.0 Seamless Mixed Chinese-English sentences
+            val (mixCnEn1, _) = engine.decode("woqugithubkanyixia", InputSchema.PINYIN_26)
+            assertEquals("我去GitHub看一下", mixCnEn1.first().text)
+            val (mixCnEn2, _) = engine.decode("wodeiphone", InputSchema.PINYIN_26)
+            assertEquals("我的iPhone", mixCnEn2.first().text)
+            val (mixCnEn3, _) = engine.decode("kaigewifi", InputSchema.PINYIN_26)
+            assertEquals("开个WiFi", mixCnEn3.first().text)
+
+            // 10. v2.1.0 Spatial touch border neighbor correction (e.g. "nijao" with border alt 'h' -> "你好", "bihao" with 'n' -> "你好")
+            val (spatial1, _) = engine.decode("nijao", InputSchema.PINYIN_26, altChars = listOf(null, null, 'h', null, null))
+            assertEquals("你好", spatial1.first().text)
+            val (spatial2, _) = engine.decode("bihao", InputSchema.PINYIN_26, altChars = listOf('n', null, null, null, null))
+            assertTrue("Spatial border bihao(n) -> 你好, got: ${spatial2.take(3).map { it.text }}", spatial2.take(2).any { it.text == "你好" })
+
+            // 11. v2.1.0 Personal Bigram Self-Learning (adapts next-word associations to user's own habits!)
+            engine.recordLearnedBigram("宿舍", "断网了")
+            engine.recordLearnedBigram("宿舍", "断网了")
+            val personalNext = engine.predictNextWords("宿舍", applyLearnedBoost = true)
+            assertEquals("断网了", personalNext.first().text)
+            val incognitoNext = engine.predictNextWords("宿舍", applyLearnedBoost = false)
+            assertTrue("Incognito must ignore personal bigrams", incognitoNext.none { it.text == "断网了" })
+
+            // 12. v2.1.0 T9 9-key cloud pinyin query resolution + Bigram context parity
+            val t9CloudPy = engine.resolveCloudPinyinQuery("64426", InputSchema.PINYIN_T9, null)
+            assertEquals("nihao", t9CloudPy)
+            val (t9Ctx, _) = engine.decode("949268664", InputSchema.PINYIN_T9, prevContext = "老叟")
+            assertTrue("T9 with context 老叟 -> 戏顽童, got: ${t9Ctx.take(5).map { it.text }}", t9Ctx.take(5).any { it.text == "戏顽童" })
         } finally {
             tempDir.deleteRecursively()
         }
