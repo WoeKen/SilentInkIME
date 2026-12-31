@@ -688,6 +688,14 @@ class SilentInkImeService :
                     serviceScope.launch { app.handwritingEngine.ensureLoadedAsync() }
                 }
                 activePanel.value = action.panel
+                if (action.panel == KeyboardPanel.VOICE) {
+                    app.voiceEngine.preloadModelAsync()
+                    if (app.voiceEngine.hasRecordPermission()) {
+                        app.voiceEngine.startListening(
+                            onAutoStop = { handleAction(KeyboardAction.VoiceStopAndRecognize) },
+                        )
+                    }
+                }
             }
 
             is KeyboardAction.ToggleIncognito -> {
@@ -764,13 +772,15 @@ class SilentInkImeService :
             }
 
             is KeyboardAction.TextEdit -> handleTextEdit(action.command)
-            is KeyboardAction.VoiceStart -> app.voiceEngine.startListening()
+            is KeyboardAction.VoiceStart -> app.voiceEngine.startListening(
+                onAutoStop = { handleAction(KeyboardAction.VoiceStopAndRecognize) },
+            )
 
             is KeyboardAction.VoiceStopAndRecognize -> {
                 serviceScope.launch {
                     val result = app.voiceEngine.stopAndRecognize()
                     result.onSuccess { text ->
-                        ic?.commitText(text, 1)
+                        currentInputConnection?.commitText(text, 1)
                         activePanel.value = KeyboardPanel.KEYBOARD
                     }
                 }

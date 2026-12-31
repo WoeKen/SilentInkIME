@@ -489,9 +489,13 @@ fun OfflineVoicePanel(
         }
 
         val statusText = when (voiceState) {
-            is VoiceUiState.Idle -> "点击麦克风开始离线说话，再次点击立即本地转写"
-            is VoiceUiState.Listening -> "正在本地收音（纯内存缓冲）…点击停止识别"
-            is VoiceUiState.Decoding -> "端侧离线解码中，完成后立即粉碎音频内存…"
+            is VoiceUiState.Idle -> "点击麦克风立即说话，说完停顿 1 秒自动识别上屏"
+            is VoiceUiState.Listening -> if (voiceState.isModelReady) {
+                "正在收音…说完停顿 1 秒自动上屏，或点击立即识别"
+            } else {
+                "正在收音（首次后台预热模型中，可继续说话）…"
+            }
+            is VoiceUiState.Decoding -> "端侧多核高速识别中，完成后立即粉碎音频内存…"
             is VoiceUiState.Error -> voiceState.message
         }
         Text(
