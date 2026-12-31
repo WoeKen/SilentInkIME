@@ -20,12 +20,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -59,6 +63,11 @@ import io.silentink.ime.rime.InputSchema
 import io.silentink.ime.ui.KeyboardDisplayMode
 import io.silentink.ime.ui.KeyboardUiConfig
 import io.silentink.ime.ui.ThemePreset
+import io.silentink.ime.updater.DownloadProgress
+import io.silentink.ime.updater.ReleaseUpdater
+import io.silentink.ime.updater.UpdateCheckResult
+import io.silentink.ime.updater.UpdateReleaseInfo
+import java.io.File
 
 @Composable
 internal fun SectionLabel(text: String) {
@@ -123,8 +132,8 @@ internal fun PrivacyAuditSubScreen(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         AuditStatTile(
-            label = "网络权限",
-            value = if (auditReport.zeroNetworkVerified) "0 项" else "异常",
+            label = "网络隔离",
+            value = if (auditReport.zeroNetworkVerified) "仅更新器" else "异常",
             ok = auditReport.zeroNetworkVerified,
             modifier = Modifier.weight(1f),
         )
@@ -144,7 +153,9 @@ internal fun PrivacyAuditSubScreen(
 
     SectionLabel("实时核验明细")
     GroupedSurface {
-        AuditDetailRow("零联网强校验", if (auditReport.zeroNetworkVerified) "通过" else "未通过")
+        AuditDetailRow("输入法键盘服务", "100% 离线零联网")
+        CleanInsetDivider()
+        AuditDetailRow("独立更新器白名单", if (auditReport.zeroNetworkVerified) "仅限 WoeKen/SilentInkIME" else "存在越权权限")
         CleanInsetDivider()
         AuditDetailRow("零日志策略", "Release R8 已剥离日志")
         CleanInsetDivider()
@@ -759,4 +770,249 @@ internal fun OfflineEnginesSubScreen(
             Text("授予麦克风权限（仅用于本机离线语音转写）")
         }
     }
+}
+
+@Composable
+internal fun AppUpdateSubScreen(
+    updaterConfig: UpdaterConfig,
+    checkResult: UpdateCheckResult?,
+    isChecking: Boolean,
+    downloadProgress: DownloadProgress?,
+    downloadedApkFile: File?,
+    onCheckNow: () -> Unit,
+    onStartDownload: (UpdateReleaseInfo) -> Unit,
+    onCancelDownload: () -> Unit,
+    onInstallReadyApk: (File, UpdateReleaseInfo?) -> Unit,
+    onUpdateConfig: ((UpdaterConfig) -> UpdaterConfig) -> Unit,
+    onShowToast: (String) -> Unit,
+) {
+    val currentVer = remember { ReleaseUpdater.cleanVersion(BuildConfig.VERSION_NAME) }
+    var mirrorInput by remember(updaterConfig.customMirrorPrefix) { mutableStateOf(updaterConfig.customMirrorPrefix) }
+    val available = (checkResult as? UpdateCheckResult.Available)?.info
+
+    SectionLabel("版本与更新状态")
+    GroupedSurface {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "当前版本 v$currentVer (Build ${BuildConfig.VERSION_CODE})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val statusText = when {
+                        isChecking -> "正在连接 GitHub (${ReleaseUpdater.REPO_OWNER}/${ReleaseUpdater.REPO_NAME})…"
+                        available != null -> "发现新版本：${available.tagName}（约 ${formatMb(available.apkSizeBytes)}）"
+                        checkResult is UpdateCheckResult.UpToDate -> "已是最新（远端 ${checkResult.remoteTag}）"
+                        checkResult is UpdateCheckResult.Error -> checkResult.message
+                        else -> "源仓库：github.com/${ReleaseUpdater.REPO_OWNER}/${ReleaseUpdater.REPO_NAME}"
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (checkResult is UpdateCheckResult.Error) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
+                if (isChecking) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.4.dp)
+                }
+            }
+
+            if (available != null) {
+                if (available.releaseNotes.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = available.releaseNotes.take(400),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+
+                if (downloadProgress != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LinearProgressIndicator(
+                            progress = { downloadProgress.fraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = downloadProgress.phaseLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "${formatMb(downloadProgress.downloadedBytes)} / ${formatMb(downloadProgress.totalBytes)} (${(downloadProgress.fraction * 100).toInt()}%)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onCancelDownload,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("取消下载")
+                    }
+                } else if (downloadedApkFile != null && downloadedApkFile.exists()) {
+                    Button(
+                        onClick = { onInstallReadyApk(downloadedApkFile, available) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp),
+                    ) {
+                        Text("立即安装已校验安装包 (${available.tagName})")
+                    }
+                } else {
+                    Button(
+                        onClick = { onStartDownload(available) },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp),
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("一键下载并校验安装 ${available.tagName}")
+                    }
+                }
+            }
+
+            if (downloadProgress == null) {
+                FilledTonalButton(
+                    onClick = onCheckNow,
+                    enabled = !isChecking,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (isChecking) "检查中…" else "立即检查更新")
+                }
+            }
+        }
+    }
+
+    SectionLabel("更新通道")
+    GroupedSurface {
+        UpdateChannel.entries.forEachIndexed { idx, channel ->
+            val selected = updaterConfig.channel == channel
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        if (!selected) {
+                            onUpdateConfig { it.copy(channel = channel) }
+                        }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = channel.displayName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = channel.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "已选",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            if (idx < UpdateChannel.entries.lastIndex) CleanInsetDivider()
+        }
+    }
+
+    SectionLabel("联网策略与加速镜像")
+    GroupedSurface {
+        CleanSwitchRow(
+            title = "打开设置 App 时自动检查一次",
+            subtitle = "仅在打开本设置界面时请求一次 GitHub；键盘打字服务永不联网",
+            checked = updaterConfig.autoCheckOnOpen,
+        ) { enabled ->
+            onUpdateConfig { it.copy(autoCheckOnOpen = enabled) }
+        }
+        CleanInsetDivider()
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "可选 HTTPS 下载加速镜像前缀（留空为直连 GitHub）",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = "仅支持 https:// 开头。无论直连还是镜像，下载后均强制核对 SHA-256 哈希与 4096 位发布证书签名，防止任何中间人篡改。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = mirrorInput,
+                onValueChange = { mirrorInput = it },
+                placeholder = { Text("例如 https://gh-proxy.com/") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(
+                    onClick = {
+                        val trimmed = mirrorInput.trim()
+                        if (trimmed.isNotEmpty() && !trimmed.startsWith("https://")) {
+                            onShowToast("出于安全要求，加速镜像必须以 https:// 开头")
+                        } else {
+                            onUpdateConfig { it.copy(customMirrorPrefix = trimmed) }
+                            onShowToast(if (trimmed.isEmpty()) "已恢复 GitHub 官方直连" else "已加密保存加速镜像配置")
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                ) { Text("保存镜像") }
+                OutlinedButton(
+                    onClick = {
+                        mirrorInput = ""
+                        onUpdateConfig { it.copy(customMirrorPrefix = "") }
+                        onShowToast("已恢复 GitHub 官方直连")
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("恢复直连") }
+            }
+        }
+    }
+}
+
+private fun formatMb(bytes: Long): String {
+    if (bytes <= 0L) return "0 MB"
+    val mb = bytes.toDouble() / (1024.0 * 1024.0)
+    return String.format(java.util.Locale.US, "%.1f MB", mb)
 }

@@ -1,6 +1,6 @@
 # 静墨输入法 (SilentInk IME)
 
-**零联网 · 零日志 · 零审查 · 全离线一体化 Android 定制输入法**
+**键盘服务零联网 · 零日志 · 零审查 · 全离线一体化 + 内置安全实时更新**
 
 `io.silentink.ime` · `Android 10+ (API 29+)` · `arm64-v8a` · `GPLv3`
 
@@ -8,10 +8,10 @@
 
 ## 核心隐私与安全红线
 
-1. **APK 级零联网硬保证**
-   - `AndroidManifest.xml` 仅申请 `VIBRATE`（振动反馈）与 `RECORD_AUDIO`（纯本地离线语音识别）两项本地权限。
-   - 使用 `tools:node="remove"` 在清单合并阶段硬性剔除 `INTERNET`、`ACCESS_NETWORK_STATE`、`ACCESS_WIFI_STATE`、`AD_ID` 等一切联网与追踪权限。
-   - GitHub Actions 每次打包后自动执行 `scripts/audit_apk.py` 调用 `aapt2 dump permissions` 强校验门禁。
+1. **输入法核心严格离线 + 单文件隔离更新器**
+   - 输入法服务（`SilentInkImeService`）、词库引擎（`:engine-rime`）、滑行（`:engine-glide`）、语音（`:engine-voice`）、手写（`:engine-handwriting`）、隐私模块（`:core-privacy`）与键盘 UI（`:ui-keyboard`）**100% 离线、零网络 API**。
+   - `INTERNET` 与 `REQUEST_INSTALL_PACKAGES` 权限仅限设置 App 中独立的 `app/.../updater/ReleaseUpdater.kt` 单文件使用，且硬编码只读 `WoeKen/SilentInkIME` 的 GitHub Releases（支持「正式稳定版 / Nightly 实时版」双通道与可选 HTTPS 加速镜像），下载后**强制核验 `SHA256SUMS.txt` + Android 4096 位正式发布签名**，全局禁用明文 HTTP（`usesCleartextTraffic="false"`）。
+   - `ACCESS_NETWORK_STATE`、`ACCESS_WIFI_STATE`、`AD_ID` 等一切状态嗅探与追踪权限均通过 `tools:node="remove"` 强行剔除，并由 CI `scripts/audit_apk.py` 白名单门禁把关。
 2. **严格零日志与防泄露**
    - 全项目源码零 `android.util.Log`，Release 构建通过 R8 彻底剥离日志调用。
    - 禁止系统云备份与设备迁移（`android:allowBackup="false"` + `data_extraction_rules.xml`）。

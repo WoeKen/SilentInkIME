@@ -3,16 +3,20 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- =================================================================== -->
-    <!-- ONLY 2 minimal local permissions:                                   -->
+    <!-- Minimal permissions (strictly scoped):                              -->
     <!-- 1. VIBRATE: local haptic feedback on key press                      -->
     <!-- 2. RECORD_AUDIO: on-device offline voice-to-text (sherpa-onnx)      -->
-    <!-- ZERO NETWORK, ZERO STORAGE, ZERO LOCATION, ZERO CONTACTS            -->
+    <!-- 3. INTERNET: isolated ONLY to app/updater/ReleaseUpdater.kt         -->
+    <!--    (WoeKen/SilentInkIME GitHub Releases; IME service is 100% offline)-->
+    <!-- 4. REQUEST_INSTALL_PACKAGES: launch system installer after SHA-256  -->
+    <!-- ZERO STORAGE, ZERO LOCATION, ZERO CONTACTS, ZERO TELEMETRY          -->
     <!-- =================================================================== -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Hard manifest-merger guards: forbid any transitive dependency from injecting network permissions -->
-    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <!-- Hard manifest-merger guards: forbid any transitive dependency from injecting telemetry/state permissions -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" tools:node="remove" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" tools:node="remove" />
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" tools:node="remove" />
@@ -22,6 +26,7 @@
     <application
         android:name=".SilentInkApplication"
         android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:largeHeap="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -54,5 +59,15 @@
                 android:name="android.view.im"
                 android:resource="@xml/method" />
         </service>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updater.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/updater_file_paths" />
+        </provider>
     </application>
 </manifest>

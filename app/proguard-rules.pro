@@ -30,3 +30,6 @@
 -keepclasseswithmembers class * {
     @kotlinx.serialization.Serializable <fields>;
 }
+-keep class io.silentink.ime.updater.** { *; }
+-keep class io.silentink.ime.UpdaterConfig** { *; }
+-keep enum io.silentink.ime.UpdateChannel { *; }

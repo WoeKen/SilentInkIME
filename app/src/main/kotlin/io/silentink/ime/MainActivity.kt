@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -85,7 +86,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.silentink.ime.privacy.DataShredder
 import io.silentink.ime.privacy.PrivacySelfAudit
+import io.silentink.ime.updater.DownloadProgress
+import io.silentink.ime.updater.ReleaseUpdater
+import io.silentink.ime.updater.UpdateCheckResult
+import io.silentink.ime.updater.UpdateReleaseInfo
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.io.File
 
 internal enum class SettingsRoute(val title: String) {
     HOME("静墨输入法"),
@@ -95,6 +102,7 @@ internal enum class SettingsRoute(val title: String) {
     PRIVACY_SETTINGS("隐私与剪贴板安全"),
     DICT_AND_BACKUP("词库、短语与备份"),
     OFFLINE_ENGINES("端侧离线引擎"),
+    APP_UPDATE("软件实时更新"),
 }
 
 class MainActivity : ComponentActivity() {
@@ -135,12 +143,83 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
     var route by remember { mutableStateOf(SettingsRoute.HOME) }
     var auditTick by remember { mutableIntStateOf(0) }
     var backupPassphrase by remember { mutableStateOf("") }
+    var updateCheckResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var downloadProgress by remember { mutableStateOf<DownloadProgress?>(null) }
+    var downloadedApkFile by remember { mutableStateOf<File?>(null) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     fun showToast(msg: String) {
         scope.launch {
             snackbarHostState.currentSnackbarData?.dismiss()
             snackbarHostState.showSnackbar(msg)
+        }
+    }
+
+    fun triggerUpdateCheck(manual: Boolean, overrideConfig: UpdaterConfig? = null) {
+        if (isCheckingUpdate) return
+        val cfg = overrideConfig ?: app.settingsStore.settings.value.updater
+        isCheckingUpdate = true
+        scope.launch {
+            val res = ReleaseUpdater.checkForUpdate(cfg)
+            updateCheckResult = res
+            isCheckingUpdate = false
+            if (manual) {
+                when (res) {
+                    is UpdateCheckResult.Available -> showToast("发现新版本 ${res.info.tagName}")
+                    is UpdateCheckResult.UpToDate -> showToast("当前已是最新 (${res.remoteTag})")
+                    is UpdateCheckResult.Error -> showToast(res.message)
+                }
+            }
+        }
+    }
+
+    fun installDownloadedApk(file: File, release: UpdateReleaseInfo?) {
+        if (!ReleaseUpdater.canRequestPackageInstalls(context)) {
+            showToast("请允许「静墨输入法」安装应用，授权后返回再点安装")
+            runCatching { context.startActivity(ReleaseUpdater.createInstallPermissionIntent(context)) }
+            return
+        }
+        if (release != null && release.channel == UpdateChannel.NIGHTLY && release.assetUpdatedAt.isNotBlank()) {
+            app.settingsStore.update { s ->
+                s.copy(updater = s.updater.copy(lastInstalledNightlyUpdatedAt = release.assetUpdatedAt))
+            }
+        }
+        ReleaseUpdater.launchApkInstaller(context, file).onFailure { err ->
+            showToast("无法调起系统安装器：${err.message}")
+        }
+    }
+
+    fun startUpdateDownload(release: UpdateReleaseInfo) {
+        if (downloadJob?.isActive == true) return
+        downloadedApkFile = null
+        downloadProgress = DownloadProgress(0L, release.apkSizeBytes, "正在准备下载…")
+        val mirror = app.settingsStore.settings.value.updater.customMirrorPrefix
+        downloadJob = scope.launch {
+            val result = ReleaseUpdater.downloadAndVerifyApk(
+                context = context,
+                release = release,
+                customMirrorPrefix = mirror,
+                onProgress = { progress -> downloadProgress = progress },
+            )
+            downloadProgress = null
+            result.fold(
+                onSuccess = { apkFile ->
+                    downloadedApkFile = apkFile
+                    showToast("SHA-256 校验通过，正在调起安装器")
+                    installDownloadedApk(apkFile, release)
+                },
+                onFailure = { err ->
+                    showToast(err.message ?: "下载失败")
+                },
+            )
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (settings.updater.autoCheckOnOpen) {
+            triggerUpdateCheck(manual = false)
         }
     }
 
@@ -274,6 +353,8 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
                     auditReport = auditReport,
                     settings = settings,
                     loadedWordCount = loadedWordCount,
+                    updateCheckResult = updateCheckResult,
+                    isCheckingUpdate = isCheckingUpdate,
                     onEnableIme = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
                     onPickIme = { context.getSystemService(InputMethodManager::class.java)?.showInputMethodPicker() },
                     onNavigate = { route = it },
@@ -355,6 +436,32 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
                     loadedWordCount = loadedWordCount,
                     onRequestMic = { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                 )
+
+                SettingsRoute.APP_UPDATE -> AppUpdateSubScreen(
+                    updaterConfig = settings.updater,
+                    checkResult = updateCheckResult,
+                    isChecking = isCheckingUpdate,
+                    downloadProgress = downloadProgress,
+                    downloadedApkFile = downloadedApkFile,
+                    onCheckNow = { triggerUpdateCheck(manual = true) },
+                    onStartDownload = { info -> startUpdateDownload(info) },
+                    onCancelDownload = {
+                        downloadJob?.cancel()
+                        downloadJob = null
+                        downloadProgress = null
+                        showToast("已取消下载")
+                    },
+                    onInstallReadyApk = { file, info -> installDownloadedApk(file, info) },
+                    onUpdateConfig = { updater ->
+                        val nextCfg = updater(app.settingsStore.settings.value.updater)
+                        app.settingsStore.update { it.copy(updater = nextCfg) }
+                        if (nextCfg.channel != settings.updater.channel) {
+                            downloadedApkFile = null
+                            triggerUpdateCheck(manual = true, overrideConfig = nextCfg)
+                        }
+                    },
+                    onShowToast = ::showToast,
+                )
             }
             Spacer(modifier = Modifier.height(12.dp))
         }
@@ -366,11 +473,15 @@ private fun HomeHubScreen(
     auditReport: io.silentink.ime.privacy.PrivacyAuditReport,
     settings: AppSettings,
     loadedWordCount: Int,
+    updateCheckResult: UpdateCheckResult?,
+    isCheckingUpdate: Boolean,
     onEnableIme: () -> Unit,
     onPickIme: () -> Unit,
     onNavigate: (SettingsRoute) -> Unit,
 ) {
     var testInputText by remember { mutableStateOf("") }
+    val currentCleanVersion = remember { ReleaseUpdater.cleanVersion(BuildConfig.VERSION_NAME) }
+    val availableUpdate = (updateCheckResult as? UpdateCheckResult.Available)?.info
 
     // Clean airy header
     Column(modifier = Modifier.padding(top = 10.dp)) {
@@ -381,7 +492,7 @@ private fun HomeHubScreen(
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-            text = "SilentInk v1.4.2 · 零联网 · 零日志 · 零审查",
+            text = "SilentInk v$currentCleanVersion · 键盘零联网 · 零日志 · 零审查",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -427,7 +538,7 @@ private fun HomeHubScreen(
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = "零网络权限 · 禁云备份 · ${if (settings.privacy.incognitoMode) "无痕零落盘" else "本地加密学习"}",
+                    text = "键盘零联网 · 禁云备份 · ${if (settings.privacy.incognitoMode) "无痕零落盘" else "本地加密学习"}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
                 )
@@ -437,6 +548,48 @@ private fun HomeHubScreen(
                 contentDescription = "查看自检详情",
                 tint = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.7f),
             )
+        }
+    }
+
+    // Unobtrusive update banner shown ONLY when a newer GitHub Release is detected
+    if (availableUpdate != null) {
+        Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onNavigate(SettingsRoute.APP_UPDATE) },
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "发现新版本 ${availableUpdate.tagName}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    )
+                    Text(
+                        text = "点此软件内一键下载 · 强制 SHA-256 校验覆盖升级",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                )
+            }
         }
     }
 
@@ -525,6 +678,21 @@ private fun HomeHubScreen(
                 title = "端侧离线引擎",
                 subtitle = "SenseVoice 零拷贝语音 · 17万汉字笔顺手写",
                 onClick = { onNavigate(SettingsRoute.OFFLINE_ENGINES) },
+            )
+            CleanInsetDivider()
+            val updateSubtitle = when {
+                isCheckingUpdate -> "正在检查 GitHub 新版本…"
+                availableUpdate != null -> "发现新版本 ${availableUpdate.tagName} · 点此一键升级"
+                updateCheckResult is UpdateCheckResult.UpToDate -> "已是最新 v$currentCleanVersion · ${settings.updater.channel.displayName}"
+                else -> "当前 v$currentCleanVersion · ${settings.updater.channel.displayName}"
+            }
+            HubRowItem(
+                icon = Icons.Rounded.SystemUpdate,
+                iconBg = if (availableUpdate != null) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer,
+                iconTint = if (availableUpdate != null) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer,
+                title = "软件实时更新",
+                subtitle = updateSubtitle,
+                onClick = { onNavigate(SettingsRoute.APP_UPDATE) },
             )
         }
     }

@@ -21,8 +21,10 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parent.parent
 
+# Permissions strictly forbidden in BOTH source manifest and compiled APK.
+# Note: INTERNET and REQUEST_INSTALL_PACKAGES are strictly scoped to app/updater/ReleaseUpdater.kt
+# (GitHub Releases only; IME service and all engine/core modules remain 100% offline).
 FORBIDDEN_PERMISSIONS = {
-    "android.permission.INTERNET",
     "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.ACCESS_WIFI_STATE",
     "android.permission.CHANGE_NETWORK_STATE",
@@ -34,6 +36,14 @@ FORBIDDEN_PERMISSIONS = {
     "android.permission.READ_CALL_LOG",
     "android.permission.READ_PHONE_STATE",
     "com.google.android.gms.permission.AD_ID",
+}
+
+ALLOWED_APK_PERMISSIONS = {
+    "android.permission.VIBRATE",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.INTERNET",
+    "android.permission.REQUEST_INSTALL_PACKAGES",
+    "io.silentink.ime.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION",
 }
 
 FORBIDDEN_SOURCE_PATTERNS = [
@@ -53,6 +63,11 @@ AUDIT_SELF_ALLOWLIST = {
     "PrivacySelfAudit.kt",
 }
 
+# The ONLY file permitted to use JDK java.net.URL / HttpURLConnection (strictly scoped to WoeKen/SilentInkIME updater)
+UPDATER_NETWORK_ALLOWLIST = {
+    "ReleaseUpdater.kt",
+}
+
 
 def audit_source_tree() -> list[str]:
     errors: list[str] = []
@@ -64,8 +79,19 @@ def audit_source_tree() -> list[str]:
         if path.suffix in source_exts and path.name not in AUDIT_SELF_ALLOWLIST:
             text = path.read_text(encoding="utf-8", errors="ignore")
             for regex, msg in FORBIDDEN_SOURCE_PATTERNS:
+                if path.name in UPDATER_NETWORK_ALLOWLIST and "java.net" in msg:
+                    continue
                 if regex.search(text):
                     errors.append(f"[SOURCE] {path.relative_to(ROOT)}: {msg}")
+
+    # Verify ReleaseUpdater.kt stays strictly bound to WoeKen/SilentInkIME and HTTPS-only
+    updater_file = ROOT / "app" / "src" / "main" / "kotlin" / "io" / "silentink" / "ime" / "updater" / "ReleaseUpdater.kt"
+    if updater_file.exists():
+        updater_text = updater_file.read_text(encoding="utf-8", errors="ignore")
+        if 'REPO_OWNER = "WoeKen"' not in updater_text or 'REPO_NAME = "SilentInkIME"' not in updater_text:
+            errors.append("[UPDATER] ReleaseUpdater.kt must target WoeKen/SilentInkIME only")
+        if "HttpsURLConnection" not in updater_text:
+            errors.append("[UPDATER] ReleaseUpdater.kt must enforce HttpsURLConnection")
 
     # Verify all AndroidManifest.xml files
     android_ns = "{http://schemas.android.com/apk/res/android}"
@@ -80,6 +106,8 @@ def audit_source_tree() -> list[str]:
         app_el = root_el.find("application")
         if app_el is None or app_el.attrib.get(f"{android_ns}allowBackup") != "false":
             errors.append("[MANIFEST] app AndroidManifest.xml MUST set android:allowBackup=\"false\"")
+        if app_el is None or app_el.attrib.get(f"{android_ns}usesCleartextTraffic") != "false":
+            errors.append("[MANIFEST] app AndroidManifest.xml MUST set android:usesCleartextTraffic=\"false\"")
 
         removed_guards: set[str] = set()
         for perm in root_el.findall("uses-permission"):
@@ -90,8 +118,8 @@ def audit_source_tree() -> list[str]:
             elif name in FORBIDDEN_PERMISSIONS:
                 errors.append(f"[MANIFEST] Forbidden permission declared: {name}")
 
-        if "android.permission.INTERNET" not in removed_guards:
-            errors.append("[MANIFEST] Missing tools:node=\"remove\" guard for android.permission.INTERNET")
+        if "android.permission.ACCESS_NETWORK_STATE" not in removed_guards:
+            errors.append("[MANIFEST] Missing tools:node=\"remove\" guard for ACCESS_NETWORK_STATE")
 
     # Ensure zero network libraries in Gradle files
     for gradle_file in ROOT.rglob("*.gradle.kts"):
@@ -143,6 +171,9 @@ def audit_apk(apk_path: Path) -> list[str]:
         for perm in FORBIDDEN_PERMISSIONS:
             if f"'{perm}'" in line or perm in line:
                 errors.append(f"[APK] Compiled APK declares forbidden permission: {perm}")
+        m = re.search(r"uses-permission:\s+name='([^']+)'", line)
+        if m and m.group(1) not in ALLOWED_APK_PERMISSIONS:
+            errors.append(f"[APK] Unexpected permission outside strict allowlist: {m.group(1)}")
 
     badging = subprocess.run(
         [aapt2, "dump", "xmltree", str(apk_path), "--file", "AndroidManifest.xml"],

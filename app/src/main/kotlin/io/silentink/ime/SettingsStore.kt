@@ -23,11 +23,26 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 @Serializable
+enum class UpdateChannel(val displayName: String, val description: String) {
+    STABLE("正式稳定版", "跟踪 GitHub Latest 正式发版，稳定优先"),
+    NIGHTLY("Nightly 实时版", "每次主分支代码推送云端自动构建，第一时间体验"),
+}
+
+@Serializable
+data class UpdaterConfig(
+    val autoCheckOnOpen: Boolean = true,
+    val channel: UpdateChannel = UpdateChannel.STABLE,
+    val customMirrorPrefix: String = "",
+    val lastInstalledNightlyUpdatedAt: String = "",
+)
+
+@Serializable
 data class AppSettings(
     val privacy: PrivacyConfig = PrivacyConfig(),
     val ui: KeyboardUiConfig = KeyboardUiConfig(),
     val activeSchema: InputSchema = InputSchema.PINYIN_26,
     val fuzzyPinyin: FuzzyPinyinConfig = FuzzyPinyinConfig(),
+    val updater: UpdaterConfig = UpdaterConfig(),
 )
 
 /**

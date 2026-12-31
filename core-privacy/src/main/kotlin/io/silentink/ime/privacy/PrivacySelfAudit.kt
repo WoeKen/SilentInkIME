@@ -25,8 +25,10 @@ data class PrivacyAuditReport(
  */
 object PrivacySelfAudit {
 
+    // Strict forbidden permissions (tracking, network state snooping, PII).
+    // Note: INTERNET & REQUEST_INSTALL_PACKAGES are isolated solely to app/updater/ReleaseUpdater.kt;
+    // SilentInkImeService and all core/engine modules remain 100% offline.
     val FORBIDDEN_PERMISSIONS: Set<String> = setOf(
-        "android.permission.INTERNET",
         "android.permission.ACCESS_NETWORK_STATE",
         "android.permission.ACCESS_WIFI_STATE",
         "android.permission.CHANGE_NETWORK_STATE",
@@ -37,6 +39,7 @@ object PrivacySelfAudit {
         "android.permission.READ_SMS",
         "android.permission.READ_CALL_LOG",
         "android.permission.READ_PHONE_STATE",
+        "com.google.android.gms.permission.AD_ID",
     )
 
     fun runAudit(
