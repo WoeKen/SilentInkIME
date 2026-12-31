@@ -348,13 +348,18 @@ fun KeyboardToolbarAndCandidates(
                         onAction(KeyboardAction.OpenPanel(togglePanel(activePanel, KeyboardPanel.CLIPBOARD)))
                     }
 
+                    val isEmojiOrSymbolsActive = activePanel == KeyboardPanel.EMOJI || activePanel == KeyboardPanel.SYMBOLS
                     AiryToolbarIcon(
                         icon = Icons.Rounded.EmojiEmotions,
-                        description = "表情",
-                        active = activePanel == KeyboardPanel.EMOJI,
+                        description = "表情与符号",
+                        active = isEmojiOrSymbolsActive,
                         palette = palette,
                     ) {
-                        onAction(KeyboardAction.OpenPanel(togglePanel(activePanel, KeyboardPanel.EMOJI)))
+                        onAction(
+                            KeyboardAction.OpenPanel(
+                                if (isEmojiOrSymbolsActive) KeyboardPanel.KEYBOARD else KeyboardPanel.EMOJI,
+                            ),
+                        )
                     }
 
                     AiryToolbarIcon(
