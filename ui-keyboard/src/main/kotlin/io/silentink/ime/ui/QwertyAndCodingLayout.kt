@@ -283,12 +283,11 @@ fun QwertyAndCodingLayout(
                         },
                     ),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(gapV)) {
+                Column {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(keyRowHeight),
-                        horizontalArrangement = Arrangement.spacedBy(gapH),
+                            .height(keyRowHeight + gapV),
                     ) {
                         ROW_1.forEachIndexed { idx, spec ->
                             if (isSplit && idx == 5) Spacer(modifier = Modifier.width(28.dp))
@@ -300,6 +299,8 @@ fun QwertyAndCodingLayout(
                                 uiConfig = uiConfig,
                                 palette = palette,
                                 radius = radius,
+                                gapH = gapH,
+                                gapV = gapV,
                                 modifier = Modifier.weight(1f),
                                 onOverlayChange = { activeOverlay = it },
                                 onAction = onAction,
@@ -310,9 +311,8 @@ fun QwertyAndCodingLayout(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(keyRowHeight)
+                            .height(keyRowHeight + gapV)
                             .padding(horizontal = if (isSplit) 0.dp else 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(gapH),
                     ) {
                         ROW_2.forEachIndexed { idx, spec ->
                             if (isSplit && idx == 5) Spacer(modifier = Modifier.width(28.dp))
@@ -324,6 +324,8 @@ fun QwertyAndCodingLayout(
                                 uiConfig = uiConfig,
                                 palette = palette,
                                 radius = radius,
+                                gapH = gapH,
+                                gapV = gapV,
                                 modifier = Modifier.weight(1f),
                                 onOverlayChange = { activeOverlay = it },
                                 onAction = onAction,
@@ -334,13 +336,13 @@ fun QwertyAndCodingLayout(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(keyRowHeight),
-                        horizontalArrangement = Arrangement.spacedBy(gapH),
+                            .height(keyRowHeight + gapV),
                     ) {
                         Box(
                             modifier = Modifier
                                 .weight(1.45f)
                                 .fillMaxSize()
+                                .padding(horizontal = gapH / 2, vertical = gapV / 2)
                                 .clip(radius)
                                 .background(
                                     if (shiftState == ShiftState.CAPS_LOCK) palette.accentKeyBackground
@@ -369,6 +371,8 @@ fun QwertyAndCodingLayout(
                                 uiConfig = uiConfig,
                                 palette = palette,
                                 radius = radius,
+                                gapH = gapH,
+                                gapV = gapV,
                                 modifier = Modifier.weight(1f),
                                 onOverlayChange = { activeOverlay = it },
                                 onAction = onAction,
@@ -378,7 +382,9 @@ fun QwertyAndCodingLayout(
                         AcceleratedBackspaceKey(
                             palette = palette,
                             radius = radius,
-                            modifier = Modifier.weight(1.45f),
+                            modifier = Modifier
+                                .weight(1.45f)
+                                .padding(horizontal = gapH / 2, vertical = gapV / 2),
                             onAction = onAction,
                         )
                     }
@@ -610,6 +616,8 @@ private fun LetterKeyCell(
     uiConfig: KeyboardUiConfig,
     palette: KeyboardPalette,
     radius: RoundedCornerShape,
+    gapH: androidx.compose.ui.unit.Dp,
+    gapV: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier,
     onOverlayChange: (ActiveKeyOverlay?) -> Unit,
     onAction: (KeyboardAction) -> Unit,
@@ -641,20 +649,11 @@ private fun LetterKeyCell(
         )
     }
 
+    // Zero dead-zone outer touch container: edge-to-edge hitbox, visual key cap padded inside
     Box(
         modifier = modifier
             .fillMaxSize()
             .onGloballyPositioned { keyCoords = it }
-            .then(
-                if (!uiConfig.showKeyBorders && !isPressed) Modifier.shadow(0.6.dp, radius)
-                else Modifier,
-            )
-            .clip(radius)
-            .background(if (isPressed && !isGliding) palette.accentKeyBackground.copy(alpha = 0.28f) else palette.keyBackground)
-            .then(
-                if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
-                else Modifier,
-            )
             .pointerInput(spec, isUpper, uiConfig.flickUpSymbolsEnabled, flickThresholdPx) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -715,25 +714,43 @@ private fun LetterKeyCell(
                         }
                     }
                 }
-            },
+            }
+            .padding(horizontal = gapH / 2, vertical = gapV / 2),
     ) {
-        if (uiConfig.flickUpSymbolsEnabled) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (!uiConfig.showKeyBorders && !isPressed) Modifier.shadow(0.6.dp, radius)
+                    else Modifier,
+                )
+                .clip(radius)
+                .background(if (isPressed && !isGliding) palette.accentKeyBackground.copy(alpha = 0.30f) else palette.keyBackground)
+                .then(
+                    if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
+                    else Modifier,
+                ),
+        ) {
+            if (uiConfig.flickUpSymbolsEnabled) {
+                Text(
+                    text = spec.flickSymbol,
+                    color = palette.keySubText.copy(alpha = 0.48f),
+                    fontSize = 9.sp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 1.5.dp, end = 3.5.dp),
+                )
+            }
             Text(
-                text = spec.flickSymbol,
-                color = palette.keySubText.copy(alpha = 0.55f),
-                fontSize = 9.sp,
+                text = displayChar.toString(),
+                color = palette.keyText,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Medium,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 2.dp, end = 3.5.dp),
+                    .align(Alignment.Center)
+                    .padding(top = if (uiConfig.flickUpSymbolsEnabled) 3.dp else 0.dp),
             )
         }
-        Text(
-            text = displayChar.toString(),
-            color = palette.keyText,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.align(Alignment.Center),
-        )
     }
 }
 

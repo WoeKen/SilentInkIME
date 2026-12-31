@@ -44,6 +44,7 @@ sealed interface KeyboardAction {
     data class GlidePath(val normalizedPoints: List<TouchPoint>) : KeyboardAction
     data object Backspace : KeyboardAction
     data object DeleteWholeWord : KeyboardAction
+    data object UndoLastDelete : KeyboardAction
     data object Space : KeyboardAction
     data object Enter : KeyboardAction
     data object ToggleShift : KeyboardAction

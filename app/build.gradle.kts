@@ -22,8 +22,8 @@ android {
         applicationId = "io.silentink.ime"
         minSdk = 29
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.4.4-all-in-one"
+        versionCode = 10
+        versionName = "1.5.0-all-in-one"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

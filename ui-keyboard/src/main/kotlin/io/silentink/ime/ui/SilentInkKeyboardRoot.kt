@@ -57,6 +57,7 @@ fun SilentInkKeyboardRoot(
     voiceState: VoiceUiState,
     handwritingCandidates: List<String>,
     statusNotice: String?,
+    undoDeletePreview: String? = null,
     onNavBarColorSync: (colorArgb: Int, isLightBackground: Boolean) -> Unit,
     onAction: (KeyboardAction) -> Unit,
 ) {
@@ -141,6 +142,7 @@ fun SilentInkKeyboardRoot(
                     isPasswordMuted = isPasswordMuted,
                     isHighSensitivityApp = fieldPolicy.isHighSensitivityApp,
                     statusNotice = statusNotice,
+                    undoDeletePreview = undoDeletePreview,
                     palette = palette,
                     onAction = dispatchWithFeedback,
                 )

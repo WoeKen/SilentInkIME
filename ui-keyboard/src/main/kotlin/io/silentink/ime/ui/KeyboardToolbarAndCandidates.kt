@@ -25,9 +25,11 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,9 +51,14 @@ fun KeyboardToolbarAndCandidates(
     isPasswordMuted: Boolean,
     isHighSensitivityApp: Boolean,
     statusNotice: String?,
+    undoDeletePreview: String?,
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
+    val candidateScrollState = rememberScrollState()
+    LaunchedEffect(snapshot.preedit, snapshot.candidates.firstOrNull()?.text) {
+        candidateScrollState.scrollTo(0)
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -124,7 +131,7 @@ fun KeyboardToolbarAndCandidates(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
+                            .horizontalScroll(candidateScrollState),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
@@ -178,6 +185,59 @@ fun KeyboardToolbarAndCandidates(
                 }
             }
 
+            undoDeletePreview != null && !isPasswordMuted && activePanel == KeyboardPanel.KEYBOARD -> {
+                // Sogou-style 1-tap undo bar after swipe-deleting a word/sentence
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.keyBackground)
+                            .clickable { onAction(KeyboardAction.UndoLastDelete) }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Undo,
+                            contentDescription = "撤销删除",
+                            tint = palette.accentKeyBackground,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "撤销删除「${undoDeletePreview.take(14)}${if (undoDeletePreview.length > 14) "…" else ""}」",
+                            color = palette.keyText,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onAction(KeyboardAction.DismissAssociations) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭",
+                            tint = palette.keySubText,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
             snapshot.associations.isNotEmpty() && !isPasswordMuted && activePanel == KeyboardPanel.KEYBOARD -> {
                 // Offline next-word association strip (one-tap sentence chaining)
                 Row(
@@ -204,7 +264,7 @@ fun KeyboardToolbarAndCandidates(
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
+                            .horizontalScroll(candidateScrollState),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {

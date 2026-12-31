@@ -9,6 +9,8 @@ import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ln
 
@@ -239,13 +241,8 @@ class FallbackOfflineEngine {
             }
 
             InputSchema.PINYIN_T9 -> {
-                val syllables = expandT9Syllables(snap, lower)
-                val activeSyllable = selectedT9Syllable ?: syllables.firstOrNull()
-                if (activeSyllable != null) {
-                    snap.pinyinIndex[activeSyllable]?.take(20)?.forEach {
-                        out.add(CandidateItem(it.text, activeSyllable, CandidateSource.FALLBACK_OFFLINE, buffer.length))
-                    }
-                }
+                val (t9Cands, syllables) = decodeT9Sentence(snap, lower, selectedT9Syllable)
+                t9Cands.forEach { out.add(it) }
                 return out.toList() to syllables
             }
 
@@ -301,7 +298,16 @@ class FallbackOfflineEngine {
 
             else -> {
                 lookupFullPinyin(snap, lower, rawBufferLen = buffer.length, out = out, allowPartialPrefix = true)
+                // Sogou-style dynamic local date / time / weekday candidates (100% offline Calendar)
+                buildDynamicDateTimeCandidates(lower, buffer.length).forEach { out.add(it) }
+                // Sogou-style curated mixed English terms & offline mood Emoji suggestions
                 if (lower.length >= 2) {
+                    mixedEnglishCasingMap[lower]?.let { exactEn ->
+                        out.add(CandidateItem(exactEn, "", CandidateSource.FALLBACK_OFFLINE, buffer.length))
+                    }
+                    offlineEmojiMap[lower]?.forEach { emoji ->
+                        out.add(CandidateItem(emoji, "", CandidateSource.FALLBACK_OFFLINE, buffer.length))
+                    }
                     snap.englishWords.asSequence()
                         .filter { it.startsWith(lower, ignoreCase = true) }
                         .take(3)
@@ -527,6 +533,38 @@ class FallbackOfflineEngine {
                 }
             }
         }
+        // 3. Sogou-style adjacent letter transposition repair (e.g. "nhiao" -> "nihao", "zhdaio" -> "zhidao", "shneme" -> "shenme")
+        if (query.length in 4..24) {
+            for (i in 0 until query.length - 1) {
+                if (query[i] == query[i + 1]) continue
+                val chars = query.toCharArray()
+                val tmp = chars[i]
+                chars[i] = chars[i + 1]
+                chars[i + 1] = tmp
+                val swapped = String(chars)
+                if (isCleanlySegmentable(snap, swapped)) {
+                    results.add(swapped)
+                    if (results.size >= 5) break
+                }
+            }
+        }
+
+        // 4. Sogou-style single adjacent QWERTY key typo repair on invalid queries (e.g. "nizhidap" -> "nizhidao")
+        if (results.none { isCleanlySegmentable(snap, it) } && query.length in 4..20) {
+            outer@ for (i in query.indices.reversed()) {
+                val neighbors = qwertyNeighbors[query[i]] ?: continue
+                for (nb in neighbors) {
+                    val chars = query.toCharArray()
+                    chars[i] = nb
+                    val repaired = String(chars)
+                    if (isCleanlySegmentable(snap, repaired)) {
+                        results.add(repaired)
+                        if (results.size >= 4) break@outer
+                    }
+                }
+            }
+        }
+
         return results.sortedByDescending { isCleanlySegmentable(snap, it) }.take(3)
     }
 
@@ -572,6 +610,13 @@ class FallbackOfflineEngine {
                 }
 
                 var isSingleInitial = false
+                if (matches.isNullOrEmpty() && spanLen == 2 && (sub == "zh" || sub == "ch" || sub == "sh")) {
+                    val hit = digraphInitialSeeds[sub]
+                    if (!hit.isNullOrEmpty()) {
+                        matches = hit
+                        isSingleInitial = true
+                    }
+                }
                 if (matches.isNullOrEmpty() && spanLen == 1) {
                     val hit = snap.singleLetterIndex[sub[0]]?.filter { it.text.length == 1 }?.take(2)
                     if (!hit.isNullOrEmpty()) {
@@ -707,6 +752,174 @@ class FallbackOfflineEngine {
             }
         }
         return variants.toList()
+    }
+
+    private fun decodeT9Sentence(
+        snap: DictIndexSnapshot,
+        digits: String,
+        selectedSyllable: String?,
+    ): Pair<List<CandidateItem>, List<String>> {
+        if (digits.isEmpty() || !digits.all { it in '2'..'9' }) {
+            return emptyList<CandidateItem>() to emptyList()
+        }
+        val t9Map = buildT9SyllableMap(snap)
+        val firstSyllables = LinkedHashSet<String>()
+        val maxFirstLen = minOf(6, digits.length)
+        for (len in maxFirstLen downTo 1) {
+            t9Map[digits.substring(0, len)]?.forEach { firstSyllables.add(it) }
+        }
+        if (firstSyllables.isEmpty()) {
+            expandT9Syllables(snap, digits).forEach { firstSyllables.add(it) }
+        }
+
+        val out = LinkedHashSet<CandidateItem>()
+        val seen = HashSet<String>()
+        fun addUnique(text: String, comment: String, consumedLen: Int) {
+            if (seen.add(text)) {
+                out.add(CandidateItem(text, comment, CandidateSource.FALLBACK_OFFLINE, consumedLength = consumedLen))
+            }
+        }
+
+        // If user tapped a specific syllable in the left T9 sidebar, prioritize it + remaining digits
+        if (!selectedSyllable.isNullOrBlank()) {
+            val selLen = selectedSyllable.length.coerceAtMost(digits.length)
+            if (selLen == digits.length) {
+                snap.pinyinIndex[selectedSyllable]?.take(24)?.forEach {
+                    addUnique(it.text, "", digits.length)
+                }
+            } else {
+                val restDigits = digits.substring(selLen)
+                val restPinyins = expandT9DigitPaths(t9Map, restDigits, maxPaths = 6)
+                for (restPy in restPinyins) {
+                    val fullPy = selectedSyllable + restPy
+                    snap.pinyinIndex[fullPy]?.take(4)?.forEach { addUnique(it.text, "", digits.length) }
+                    if (fullPy.length >= 3) {
+                        beamViterbiDecode(snap, fullPy, beamWidth = 2).forEach {
+                            addUnique(it.text, "", digits.length)
+                        }
+                    }
+                }
+                snap.pinyinIndex[selectedSyllable]?.take(12)?.forEach {
+                    addUnique(it.text, "", selLen)
+                }
+            }
+            return out.toList() to firstSyllables.take(16).toList()
+        }
+
+        // Full multi-syllable T9 Beam decoding (e.g. "64426" -> "nihao" -> "你好", "944326" -> "知道")
+        val pinyinPaths = expandT9DigitPaths(t9Map, digits, maxPaths = 10)
+        val scoredFull = ArrayList<Pair<String, Double>>()
+        for (py in pinyinPaths) {
+            val direct = snap.pinyinIndex[py]
+            if (!direct.isNullOrEmpty()) {
+                direct.take(3).forEach { w ->
+                    scoredFull.add(w.text to computeTokenLogScore(w.text, w.weight, isInitial = false, isSingleInitial = false))
+                }
+            } else if (py.length >= 3) {
+                beamViterbiDecode(snap, py, beamWidth = 2).forEach { b ->
+                    scoredFull.add(b.text to b.score)
+                }
+            }
+        }
+        scoredFull.sortedByDescending { it.second }.take(10).forEach { (text, _) ->
+            addUnique(text, "", digits.length)
+        }
+
+        // Also surface top single-syllable prefix candidates for progressive T9 commit
+        for (syl in firstSyllables.take(6)) {
+            val len = syl.length.coerceAtMost(digits.length)
+            snap.pinyinIndex[syl]?.take(6)?.forEach {
+                addUnique(it.text, "", len)
+            }
+        }
+        return out.toList() to firstSyllables.take(16).toList()
+    }
+
+    private fun buildT9SyllableMap(snap: DictIndexSnapshot): Map<String, List<String>> {
+        val map = HashMap<String, MutableList<String>>(320)
+        for (syl in snap.validSyllables) {
+            val code = buildString(syl.length) {
+                for (c in syl) append(charToT9Digit(c) ?: return@buildString)
+            }
+            if (code.length == syl.length) {
+                map.getOrPut(code) { ArrayList(3) }.add(syl)
+            }
+        }
+        // Sort syllables per digit code by top single-character frequency
+        for ((_, list) in map) {
+            list.sortByDescending { syl -> snap.pinyinIndex[syl]?.firstOrNull()?.weight ?: 0 }
+        }
+        return map
+    }
+
+    private fun expandT9DigitPaths(
+        t9Map: Map<String, List<String>>,
+        digits: String,
+        maxPaths: Int,
+    ): List<String> {
+        val n = digits.length
+        if (n == 0 || n > 24) return emptyList()
+        val dp = Array<MutableList<String>>(n + 1) { ArrayList(maxPaths) }
+        dp[0].add("")
+        for (i in 0 until n) {
+            if (dp[i].isEmpty()) continue
+            val maxLen = minOf(6, n - i)
+            for (len in maxLen downTo 1) {
+                val syls = t9Map[digits.substring(i, i + len)] ?: continue
+                for (syl in syls.take(3)) {
+                    for (prefix in dp[i]) {
+                        if (dp[i + len].size < maxPaths) {
+                            dp[i + len].add(prefix + syl)
+                        }
+                    }
+                }
+            }
+        }
+        return dp[n]
+    }
+
+    private fun charToT9Digit(c: Char): Char? = when (c) {
+        'a', 'b', 'c' -> '2'
+        'd', 'e', 'f' -> '3'
+        'g', 'h', 'i' -> '4'
+        'j', 'k', 'l' -> '5'
+        'm', 'n', 'o' -> '6'
+        'p', 'q', 'r', 's' -> '7'
+        't', 'u', 'v' -> '8'
+        'w', 'x', 'y', 'z' -> '9'
+        else -> null
+    }
+
+    private fun buildDynamicDateTimeCandidates(lower: String, rawLen: Int): List<CandidateItem> {
+        val cal = Calendar.getInstance()
+        val y = cal.get(Calendar.YEAR)
+        val m = cal.get(Calendar.MONTH) + 1
+        val d = cal.get(Calendar.DAY_OF_MONTH)
+        val hh = cal.get(Calendar.HOUR_OF_DAY)
+        val mm = cal.get(Calendar.MINUTE)
+        val dow = when (cal.get(Calendar.DAY_OF_WEEK)) {
+            Calendar.MONDAY -> "一"
+            Calendar.TUESDAY -> "二"
+            Calendar.WEDNESDAY -> "三"
+            Calendar.THURSDAY -> "四"
+            Calendar.FRIDAY -> "五"
+            Calendar.SATURDAY -> "六"
+            else -> "日"
+        }
+        return when (lower) {
+            "rq", "riqi", "date" -> listOf(
+                CandidateItem("${y}年${m}月${d}日", "日期", CandidateSource.FALLBACK_OFFLINE, rawLen),
+                CandidateItem(String.format(Locale.US, "%04d-%02d-%02d", y, m, d), "日期", CandidateSource.FALLBACK_OFFLINE, rawLen),
+            )
+            "sj", "shijian", "time" -> listOf(
+                CandidateItem(String.format(Locale.US, "%02d:%02d", hh, mm), "时间", CandidateSource.FALLBACK_OFFLINE, rawLen),
+            )
+            "xq", "xingqi" -> listOf(
+                CandidateItem("星期$dow", "星期", CandidateSource.FALLBACK_OFFLINE, rawLen),
+                CandidateItem("周$dow", "星期", CandidateSource.FALLBACK_OFFLINE, rawLen),
+            )
+            else -> emptyList()
+        }
     }
 
     private fun expandT9Syllables(snap: DictIndexSnapshot, digits: String): List<String> {
@@ -1184,6 +1397,43 @@ class FallbackOfflineEngine {
     private fun buildSeedStroke(): Map<String, List<String>> = mapOf(
         "h" to listOf("一"), "hs" to listOf("十"), "pn" to listOf("人"),
         "szz" to listOf("中"), "hsh" to listOf("土"),
+    )
+
+    private val qwertyNeighbors: Map<Char, String> = mapOf(
+        'q' to "wa", 'w' to "qeas", 'e' to "wrds", 'r' to "etdf", 't' to "ryfg",
+        'y' to "tugh", 'u' to "yihj", 'i' to "uojk", 'o' to "ipkl", 'p' to "ol",
+        'a' to "qwsz", 's' to "wedxza", 'd' to "erfcxs", 'f' to "rtgvcd", 'g' to "tyhbvf",
+        'h' to "yujnbg", 'j' to "uikmnh", 'k' to "iolmj", 'l' to "opk",
+        'z' to "asx", 'x' to "zsdc", 'c' to "xdfv", 'v' to "cfgb", 'b' to "vghn",
+        'n' to "bhjm", 'm' to "njk",
+    )
+
+    private val digraphInitialSeeds: Map<String, List<WeightedWord>> = mapOf(
+        "zh" to listOf(WeightedWord("知", 4_400_000), WeightedWord("中", 9_000_000), WeightedWord("这", 12_000_000)),
+        "ch" to listOf(WeightedWord("出", 6_500_000), WeightedWord("吃", 3_800_000), WeightedWord("车", 3_500_000)),
+        "sh" to listOf(WeightedWord("是", 28_000_000), WeightedWord("说", 12_000_000), WeightedWord("时", 9_500_000)),
+    )
+
+    private val mixedEnglishCasingMap: Map<String, String> = mapOf(
+        "ok" to "OK", "wifi" to "WiFi", "ios" to "iOS", "android" to "Android",
+        "github" to "GitHub", "app" to "App", "apk" to "APK", "pdf" to "PDF",
+        "ppt" to "PPT", "word" to "Word", "excel" to "Excel", "vpn" to "VPN",
+        "ai" to "AI", "api" to "API", "url" to "URL", "http" to "HTTP", "https" to "HTTPS",
+        "json" to "JSON", "linux" to "Linux", "windows" to "Windows", "mac" to "Mac",
+        "iphone" to "iPhone", "ipad" to "iPad", "wechat" to "WeChat", "qq" to "QQ",
+        "bug" to "Bug", "demo" to "Demo", "sdk" to "SDK", "cpu" to "CPU", "gpu" to "GPU",
+        "usb" to "USB", "ssh" to "SSH", "dns" to "DNS", "ip" to "IP", "qr" to "QR",
+    )
+
+    private val offlineEmojiMap: Map<String, List<String>> = mapOf(
+        "kaixin" to listOf("😄", "😊"), "haha" to listOf("😂", "🤣"), "xiaoku" to listOf("😂", "😭"),
+        "dianzan" to listOf("👍"), "zan" to listOf("👍"), "aixin" to listOf("❤️"),
+        "jiayou" to listOf("💪"), "xiexie" to listOf("🙏"), "ok" to listOf("👌"),
+        "haode" to listOf("👌"), "wuyu" to listOf("😑", "😅"), "shengqi" to listOf("😠"),
+        "ku" to listOf("😭"), "shuijiao" to listOf("😴"), "chifan" to listOf("🍚"),
+        "hongbao" to listOf("🧧"), "gongxi" to listOf("🎉"), "baibai" to listOf("👋"),
+        "niubi" to listOf("🔥", "👍"), "kafei" to listOf("☕"), "naicha" to listOf("🧋"),
+        "taihaole" to listOf("🎉", "😄"), "ganga" to listOf("😅"), "xihuan" to listOf("❤️"),
     )
 
     private val t9DigitMap: Map<Char, String> = mapOf(

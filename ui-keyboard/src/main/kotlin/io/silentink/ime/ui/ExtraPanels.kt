@@ -204,35 +204,90 @@ fun ExpandedCandidatesPanel(
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
+    // 0 = 全部, 1 = 词组, 2 = 单字 (Sogou-style candidate filter)
+    var filterTab by remember { mutableIntStateOf(0) }
+    val indexedFiltered = remember(candidates, filterTab) {
+        candidates.mapIndexed { idx, item -> idx to item }.filter { (_, item) ->
+            when (filterTab) {
+                1 -> item.text.length >= 2
+                2 -> item.text.length == 1
+                else -> true
+            }
+        }
+    }
+    val columns = when (filterTab) {
+        2 -> 5
+        1 -> 2
+        else -> 3
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(216.dp)
-            .padding(8.dp),
+            .height(228.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf("全部", "词组", "单字").forEachIndexed { idx, label ->
+                val selected = filterTab == idx
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) palette.accentKeyBackground else palette.actionKeyBackground)
+                        .clickable { filterTab = idx }
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selected) palette.accentKeyText else palette.keyText,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.actionKeyBackground)
+                    .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD)) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text(text = "返回键盘", color = palette.keySubText, fontSize = 11.sp)
+            }
+        }
+
         LazyVerticalGrid(
-            columns = GridCells.Fixed(4),
+            columns = GridCells.Fixed(columns),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.weight(1f),
         ) {
-            itemsIndexed(candidates) { idx, item ->
+            itemsIndexed(indexedFiltered) { _, (origIdx, item) ->
                 Box(
                     modifier = Modifier
                         .height(42.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(palette.keyBackground)
                         .clickable {
-                            onAction(KeyboardAction.SelectCandidate(idx))
+                            onAction(KeyboardAction.SelectCandidate(origIdx))
                             onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
-                        },
+                        }
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = item.text,
-                        color = palette.keyText,
-                        fontSize = 16.sp,
-                        fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (origIdx == 0) palette.accentKeyBackground else palette.keyText,
+                        fontSize = if (item.text.length >= 6) 13.sp else 16.sp,
+                        fontWeight = if (origIdx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
                     )
                 }
             }

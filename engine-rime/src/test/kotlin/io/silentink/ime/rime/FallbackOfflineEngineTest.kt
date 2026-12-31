@@ -130,6 +130,29 @@ class FallbackOfflineEngineTest {
                 "Real Rime Ice should recover nizhidaowozaigmma to 你知道我在干嘛/干吗, got: ${typo.take(5).map { it.text }}",
                 typo.take(5).any { it.text == "你知道我在干嘛" || it.text == "你知道我在干吗" },
             )
+
+            // Sogou-parity tests: transposition typo, QWERTY neighbor typo, T9 sentence, mixed English, dynamic date, Emoji
+            val (transposed, _) = engine.decode("nhiao", InputSchema.PINYIN_26)
+            assertTrue("Transposition nhiao -> 你好", transposed.take(4).any { it.text == "你好" })
+
+            val (neighbor, _) = engine.decode("nizhidap", InputSchema.PINYIN_26)
+            assertTrue("Neighbor typo nizhidap -> 你知道", neighbor.take(4).any { it.text == "你知道" })
+
+            val (t9Sentence, t9Syls) = engine.decode("64426", InputSchema.PINYIN_T9)
+            assertTrue("T9 64426 -> 你好, got: ${t9Sentence.take(5).map { it.text }}", t9Sentence.take(5).any { it.text == "你好" })
+            assertTrue("T9 sidebar syllables should include ni", t9Syls.contains("ni"))
+
+            val (t9Zhidao, _) = engine.decode("944326", InputSchema.PINYIN_T9)
+            assertTrue("T9 944326 -> 知道, got: ${t9Zhidao.take(5).map { it.text }}", t9Zhidao.take(5).any { it.text == "知道" })
+
+            val (dateCands, _) = engine.decode("rq", InputSchema.PINYIN_26)
+            assertTrue("Dynamic local date for rq", dateCands.any { it.text.contains("年") && it.text.contains("月") && it.text.contains("日") })
+
+            val (emojiCands, _) = engine.decode("kaixin", InputSchema.PINYIN_26)
+            assertTrue("Offline emoji for kaixin", emojiCands.any { it.text == "😄" })
+
+            val (enMix, _) = engine.decode("github", InputSchema.PINYIN_26)
+            assertTrue("Curated mixed English GitHub", enMix.any { it.text == "GitHub" })
         } finally {
             tempDir.deleteRecursively()
         }

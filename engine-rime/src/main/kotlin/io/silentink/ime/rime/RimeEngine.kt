@@ -50,6 +50,9 @@ class RimeEngine(
     private var composingBuffer = StringBuilder()
     private var selectedT9Syllable: String? = null
     private var currentAssociations: List<CandidateItem> = emptyList()
+    // Tracks progressive partial commits (e.g. "你知道" + "我在" + "干吗") to auto-learn full self-made phrase
+    private var pendingPhraseCode = StringBuilder()
+    private var pendingPhraseText = StringBuilder()
 
     /**
      * Non-blocking initialization: immediately serves core words while extracting
@@ -219,7 +222,25 @@ class RimeEngine(
             val consumedCode = composingBuffer.substring(0, minOf(consumeLen, composingBuffer.length))
             if (canWriteLearning && consumedCode.isNotEmpty()) {
                 fallback.recordLearnedWord(consumedCode, chosen.text)
+                if (consumeLen < composingBuffer.length) {
+                    // User selected a partial prefix -> accumulate full phrase for Sogou-style self-made phrase learning
+                    pendingPhraseCode.append(consumedCode)
+                    pendingPhraseText.append(chosen.text)
+                } else if (pendingPhraseCode.isNotEmpty()) {
+                    pendingPhraseCode.append(consumedCode)
+                    pendingPhraseText.append(chosen.text)
+                    val fullCode = pendingPhraseCode.toString()
+                    val fullText = pendingPhraseText.toString()
+                    if (fullCode.length in 3..24 && fullText.length in 2..12) {
+                        fallback.recordLearnedWord(fullCode, fullText)
+                    }
+                    pendingPhraseCode.clear()
+                    pendingPhraseText.clear()
+                }
                 persistEncryptedLearningAsync()
+            } else if (consumeLen >= composingBuffer.length) {
+                pendingPhraseCode.clear()
+                pendingPhraseText.clear()
             }
 
             if (consumeLen >= composingBuffer.length) {
@@ -330,6 +351,8 @@ class RimeEngine(
     private fun clearCompositionInternal() {
         if (nativeStarted) RimeNativeBridge.clearComposition()
         composingBuffer.clear()
+        pendingPhraseCode.clear()
+        pendingPhraseText.clear()
         selectedT9Syllable = null
         currentAssociations = emptyList()
         publishState()

@@ -90,6 +90,7 @@ class SilentInkImeService :
     private val selectingMode = MutableStateFlow(false)
     private val handwritingCandidates = MutableStateFlow<List<String>>(emptyList())
     private val toolbarNotice = MutableStateFlow<String?>(null)
+    private val undoDeleteBuffer = MutableStateFlow<String?>(null)
     private var noticeJob: Job? = null
     private val actionQueue = Channel<KeyboardAction>(Channel.UNLIMITED)
 
@@ -106,6 +107,7 @@ class SilentInkImeService :
                 app.clipboardManager.onScreenOff(privacyCfg)
                 app.voiceEngine.cancelAndShred()
                 handwritingCandidates.value = emptyList()
+                undoDeleteBuffer.value = null
                 serviceScope.launch { app.rimeEngine.clearComposition() }
             }
         }
@@ -171,6 +173,7 @@ class SilentInkImeService :
                 val voiceState by app.voiceEngine.state.collectAsState()
                 val hwCandidates by handwritingCandidates.collectAsState()
                 val notice by toolbarNotice.collectAsState()
+                val undoPreview by undoDeleteBuffer.collectAsState()
 
                 SilentInkKeyboardRoot(
                     snapshot = snapshot,
@@ -186,6 +189,7 @@ class SilentInkImeService :
                     voiceState = voiceState,
                     handwritingCandidates = hwCandidates,
                     statusNotice = notice,
+                    undoDeletePreview = undoPreview,
                     onNavBarColorSync = ::syncNavigationBarColor,
                     onAction = ::handleAction,
                 )
@@ -211,6 +215,7 @@ class SilentInkImeService :
             val allowWrite = settings.privacy.canPersistLearning(policy)
             app.rimeEngine.setLearningPolicy(incognito = !allowWrite, allowLearningWrite = allowWrite)
             if (!restarting) {
+                undoDeleteBuffer.value = null
                 currentInputConnection?.finishComposingText()
                 app.rimeEngine.clearComposition()
             }
@@ -312,6 +317,7 @@ class SilentInkImeService :
         val ic = currentInputConnection
         when (action) {
             is KeyboardAction.KeyChar -> {
+                undoDeleteBuffer.value = null
                 val suppress = fieldPolicy.value.suppressSuggestions || fieldPolicy.value.forceAscii
                 val result = app.rimeEngine.processChar(action.ch, suppressSuggestions = suppress)
                 if (result.committedText != null) {
@@ -401,8 +407,21 @@ class SilentInkImeService :
                             delCount++
                             i--
                         }
-                        curIc?.deleteSurroundingText(delCount.coerceAtLeast(1), 0)
+                        val actualDel = delCount.coerceAtLeast(1)
+                        val deleted = before.takeLast(actualDel)
+                        curIc?.deleteSurroundingText(actualDel, 0)
+                        if (deleted.isNotBlank() && !fieldPolicy.value.isPasswordField) {
+                            undoDeleteBuffer.value = deleted
+                        }
                     }
+                }
+            }
+
+            is KeyboardAction.UndoLastDelete -> {
+                val restore = undoDeleteBuffer.value
+                undoDeleteBuffer.value = null
+                if (!restore.isNullOrEmpty()) {
+                    currentInputConnection?.commitText(restore, 1)
                 }
             }
 
@@ -479,6 +498,7 @@ class SilentInkImeService :
             }
 
             is KeyboardAction.DismissAssociations -> {
+                undoDeleteBuffer.value = null
                 app.rimeEngine.clearAssociations()
             }
 
@@ -544,6 +564,7 @@ class SilentInkImeService :
                 wipeSystemClipboard()
                 app.voiceEngine.cancelAndShred()
                 handwritingCandidates.value = emptyList()
+                undoDeleteBuffer.value = null
                 serviceScope.launch {
                     app.rimeEngine.shredAllLearnedData()
                     ic?.finishComposingText()
