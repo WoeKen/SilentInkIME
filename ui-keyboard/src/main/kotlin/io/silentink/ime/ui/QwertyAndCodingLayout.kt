@@ -138,7 +138,8 @@ fun QwertyAndCodingLayout(
     onAction: (KeyboardAction) -> Unit,
 ) {
     val density = LocalDensity.current
-    val glideThresholdPx = with(density) { 46.dp.toPx() }
+    val glideThresholdPx = with(density) { 54.dp.toPx() }
+    val glideMinTravelPx = with(density) { 60.dp.toPx() }
     val glideSampleStepPx = with(density) { 6.dp.toPx() }
     val cursorSlideStepPx = with(density) { 12.dp.toPx() }
     val bubbleWidthPx = with(density) { 46.dp.toPx() }
@@ -269,8 +270,9 @@ fun QwertyAndCodingLayout(
                                         val pos = change.position
                                         val dx = abs(pos.x - start.x)
                                         val dy = abs(pos.y - start.y)
+                                        val dist = hypot(dx, dy)
 
-                                        if (!isGlidingActive && dx > glideThresholdPx && dx > dy * 1.35f) {
+                                        if (!isGlidingActive && dx > glideThresholdPx && dist > glideMinTravelPx && dx > dy * 1.45f) {
                                             isGlidingActive = true
                                             activeOverlay = null
                                         }

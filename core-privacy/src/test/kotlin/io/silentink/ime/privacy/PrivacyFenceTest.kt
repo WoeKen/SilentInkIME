@@ -1,0 +1,73 @@
+package io.silentink.ime.privacy
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PrivacyFenceTest {
+
+    @Test
+    fun cloudHardBlockedInIncognitoPasswordAndIsolatedApps() {
+        val dailyCloudConfig = PrivacyConfig(
+            incognitoMode = false,
+            encryptedLearningEnabled = true,
+            cloudCandidateEnabled = true,
+            cloudProvider = CloudProvider.AUTO,
+            perAppIsolationEnabled = true,
+        )
+
+        // Everyday app with normal text box -> allowed
+        val everydayField = FieldPrivacyPolicy(packageName = "com.tencent.mm")
+        assertTrue(dailyCloudConfig.canUseCloudCandidate(everydayField))
+
+        // Global incognito ON -> HARD BLOCKED even in everyday app
+        assertFalse(dailyCloudConfig.copy(incognitoMode = true).canUseCloudCandidate(everydayField))
+
+        // Cloud toggle OFF or provider OFF -> HARD BLOCKED
+        assertFalse(dailyCloudConfig.copy(cloudCandidateEnabled = false).canUseCloudCandidate(everydayField))
+        assertFalse(dailyCloudConfig.copy(cloudProvider = CloudProvider.OFF).canUseCloudCandidate(everydayField))
+
+        // Password / URI / Email / Browser private -> HARD BLOCKED
+        assertFalse(dailyCloudConfig.canUseCloudCandidate(everydayField.copy(isPasswordField = true)))
+        assertFalse(dailyCloudConfig.canUseCloudCandidate(everydayField.copy(forceIncognito = true)))
+        assertFalse(dailyCloudConfig.canUseCloudCandidate(everydayField.copy(isUriField = true)))
+        assertFalse(dailyCloudConfig.canUseCloudCandidate(everydayField.copy(isEmailField = true)))
+        assertFalse(dailyCloudConfig.canUseCloudCandidate(everydayField.copy(forceAscii = true)))
+
+        // Built-in GFW-bypass / E2EE / foreign social / privacy browser / vault apps -> ALL isolated & HARD BLOCKED
+        val sensitivePackages = listOf(
+            "org.telegram.messenger",
+            "org.thoughtcrime.securesms",
+            "com.twitter.android",
+            "com.discord",
+            "com.github.metacubex.clash.meta",
+            "com.follow.clash",
+            "com.v2ray.ang",
+            "org.torproject.torbrowser",
+            "com.brave.browser",
+            "com.x8bit.bitwarden",
+            "ch.protonmail.android",
+        )
+        for (pkg in sensitivePackages) {
+            assertTrue("Expected $pkg to be isolated via SHA-256 hash", dailyCloudConfig.isAppIsolated(pkg))
+            val isolatedPolicy = FieldPrivacyPolicy(
+                packageName = pkg,
+                isHighSensitivityApp = dailyCloudConfig.isAppIsolated(pkg),
+                forceIncognito = true,
+            )
+            assertFalse("Cloud MUST be blocked in $pkg", dailyCloudConfig.canUseCloudCandidate(isolatedPolicy))
+            assertFalse("Learning write MUST be blocked in $pkg", dailyCloudConfig.canPersistLearning(isolatedPolicy))
+            assertTrue("FLAG_SECURE MUST be active in $pkg", dailyCloudConfig.shouldApplyFlagSecure(isolatedPolicy))
+        }
+
+        // User-added custom isolated app -> HARD BLOCKED
+        val customCfg = dailyCloudConfig.copy(customIsolatedApps = setOf("com.my.secret.notes"))
+        assertTrue(customCfg.isAppIsolated("com.my.secret.notes"))
+        val customPolicy = FieldPrivacyPolicy(
+            packageName = "com.my.secret.notes",
+            isHighSensitivityApp = true,
+            forceIncognito = true,
+        )
+        assertFalse(customCfg.canUseCloudCandidate(customPolicy))
+    }
+}

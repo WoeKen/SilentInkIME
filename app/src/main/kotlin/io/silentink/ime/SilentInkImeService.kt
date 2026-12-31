@@ -108,6 +108,7 @@ class SilentInkImeService :
                 val privacyCfg = app.settingsStore.settings.value.privacy
                 app.clipboardManager.onScreenOff(privacyCfg)
                 app.voiceEngine.cancelAndShred()
+                app.rimeEngine.clearCloudMemoryCache()
                 handwritingCandidates.value = emptyList()
                 undoDeleteBuffer.value = null
                 serviceScope.launch { app.rimeEngine.clearComposition() }
@@ -246,7 +247,13 @@ class SilentInkImeService :
 
         serviceScope.launch {
             val allowWrite = settings.privacy.canPersistLearning(policy)
-            app.rimeEngine.setLearningPolicy(incognito = !allowWrite, allowLearningWrite = allowWrite)
+            val allowCloud = settings.privacy.canUseCloudCandidate(policy)
+            app.rimeEngine.setLearningPolicy(
+                incognito = !allowWrite && (settings.privacy.incognitoMode || policy.forceIncognito),
+                allowLearningWrite = allowWrite,
+                allowCloudCandidate = allowCloud,
+                cloudProvider = settings.privacy.cloudProvider,
+            )
             if (!restarting) {
                 undoDeleteBuffer.value = null
                 currentInputConnection?.finishComposingText()
@@ -528,6 +535,21 @@ class SilentInkImeService :
                 }
             }
 
+            is KeyboardAction.ForgetCandidate -> {
+                val removed = app.rimeEngine.forgetLearnedCandidate(action.index)
+                if (removed != null) {
+                    showToolbarNotice("已移除错词「$removed」")
+                }
+            }
+
+            is KeyboardAction.ClearComposition -> {
+                app.rimeEngine.clearComposition()
+                eraseComposingDisplay()
+                if (activePanel.value == KeyboardPanel.CANDIDATES_EXPANDED) {
+                    activePanel.value = KeyboardPanel.KEYBOARD
+                }
+            }
+
             is KeyboardAction.SelectAssociation -> {
                 val committed = app.rimeEngine.selectAssociation(action.index)
                 if (committed != null) {
@@ -571,9 +593,9 @@ class SilentInkImeService :
                 val policy = fieldPolicy.value
                 if (policy.forceIncognito) {
                     val reason = when {
-                        policy.isPasswordField -> "当前为密码输入框，已自动锁定无痕"
-                        policy.isHighSensitivityApp -> "当前应用处于增强隔离，已自动锁定无痕"
-                        else -> "当前输入框已由系统锁定无痕"
+                        policy.isPasswordField -> "当前为密码输入框，已自动锁定纯离线无痕"
+                        policy.isHighSensitivityApp -> "敏感/翻墙应用隔离中，已强制断网锁定无痕"
+                        else -> "当前输入框已由系统锁定纯离线无痕"
                     }
                     showToolbarNotice(reason)
                 } else {
@@ -589,11 +611,23 @@ class SilentInkImeService :
                     }
                     val newPrivacy = app.settingsStore.settings.value.privacy
                     applyFlagSecurePolicy(newPrivacy.shouldApplyFlagSecure(policy))
+                    val allowCloud = newPrivacy.canUseCloudCandidate(policy)
                     serviceScope.launch {
                         val allowWrite = newPrivacy.canPersistLearning(policy)
-                        app.rimeEngine.setLearningPolicy(incognito = !allowWrite, allowLearningWrite = allowWrite)
+                        app.rimeEngine.setLearningPolicy(
+                            incognito = nextIncognito || policy.forceIncognito,
+                            allowLearningWrite = allowWrite,
+                            allowCloudCandidate = allowCloud,
+                            cloudProvider = newPrivacy.cloudProvider,
+                        )
                     }
-                    showToolbarNotice(if (nextIncognito) "已切为无痕模式（零落盘）" else "已切为本地加密学习模式")
+                    showToolbarNotice(
+                        when {
+                            nextIncognito -> "已切为无痕模式（100% 离线·零落盘）"
+                            allowCloud -> "已切为学习 + ☁云增强（敏感 App 自动断网）"
+                            else -> "已切为本地加密学习模式（纯离线）"
+                        },
+                    )
                 }
             }
 

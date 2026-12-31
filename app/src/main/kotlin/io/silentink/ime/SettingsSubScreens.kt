@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.silentink.ime.privacy.CloudProvider
 import io.silentink.ime.privacy.PrivacyAuditReport
 import io.silentink.ime.privacy.PrivacyConfig
 import io.silentink.ime.rime.FuzzyPinyinConfig
@@ -63,6 +64,7 @@ import io.silentink.ime.rime.InputSchema
 import io.silentink.ime.ui.KeyboardDisplayMode
 import io.silentink.ime.ui.KeyboardUiConfig
 import io.silentink.ime.ui.ThemePreset
+import io.silentink.ime.updater.DictSyncProgress
 import io.silentink.ime.updater.DownloadProgress
 import io.silentink.ime.updater.ReleaseUpdater
 import io.silentink.ime.updater.UpdateCheckResult
@@ -132,8 +134,8 @@ internal fun PrivacyAuditSubScreen(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         AuditStatTile(
-            label = "网络隔离",
-            value = if (auditReport.zeroNetworkVerified) "仅更新器" else "异常",
+            label = "网络围栏",
+            value = if (auditReport.zeroNetworkVerified) "严格白名单" else "异常",
             ok = auditReport.zeroNetworkVerified,
             modifier = Modifier.weight(1f),
         )
@@ -153,9 +155,14 @@ internal fun PrivacyAuditSubScreen(
 
     SectionLabel("实时核验明细")
     GroupedSurface {
-        AuditDetailRow("输入法键盘服务", "100% 离线零联网")
+        AuditDetailRow(
+            "日常云候选增强",
+            if (auditReport.cloudCandidateEnabled) "开 · ${auditReport.cloudProviderName}" else "关（100% 离线）",
+        )
         CleanInsetDivider()
-        AuditDetailRow("独立更新器白名单", if (auditReport.zeroNetworkVerified) "仅限 WoeKen/SilentInkIME" else "存在越权权限")
+        AuditDetailRow("敏感/翻墙隔离规则", "已内置 ${auditReport.isolatedAppRuleCount} 项哈希断网围栏")
+        CleanInsetDivider()
+        AuditDetailRow("HTTPS 域名白名单", if (auditReport.zeroNetworkVerified) "仅 GitHub / Google Input" else "存在越权权限")
         CleanInsetDivider()
         AuditDetailRow("零日志策略", "Release R8 已剥离日志")
         CleanInsetDivider()
@@ -496,13 +503,82 @@ internal fun PrivacySettingsSubScreen(
 ) {
     var customPkg by remember { mutableStateOf("") }
 
+    SectionLabel("日常云候选与隐私围栏")
+    GroupedSurface {
+        val cloudActive = settings.privacy.cloudCandidateEnabled && settings.privacy.cloudProvider != CloudProvider.OFF && !settings.privacy.incognitoMode
+        CleanSwitchRow(
+            title = "日常云候选增强（零审查）",
+            subtitle = if (cloudActive) {
+                "已开启：日常聊天秒出长句与热词；切入翻墙/通讯/密码框自动强制断网"
+            } else if (settings.privacy.incognitoMode && settings.privacy.cloudCandidateEnabled) {
+                "当前全局无痕已暂停云候选，开启此处将自动切为「日常学习 + 敏感App隔离」"
+            } else {
+                "开启后日常聊天自动补全超长整句与热词，无痕与敏感 App 永不联网"
+            },
+            checked = cloudActive,
+        ) { enable ->
+            onUpdatePrivacy {
+                if (enable) {
+                    it.copy(
+                        cloudCandidateEnabled = true,
+                        cloudProvider = if (it.cloudProvider == CloudProvider.OFF) CloudProvider.AUTO else it.cloudProvider,
+                        incognitoMode = false,
+                        encryptedLearningEnabled = true,
+                    )
+                } else {
+                    it.copy(cloudCandidateEnabled = false)
+                }
+            }
+        }
+        if (settings.privacy.cloudCandidateEnabled && !settings.privacy.incognitoMode) {
+            CleanInsetDivider()
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("云端线路（仅传当前拼音 · 零Cookie · 零设备ID）", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(CloudProvider.AUTO, CloudProvider.GOOGLE_CN, CloudProvider.GOOGLE_GLOBAL).forEach { prov ->
+                        val selected = settings.privacy.cloudProvider == prov
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                )
+                                .clickable { onUpdatePrivacy { it.copy(cloudProvider = prov) } }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = when (prov) {
+                                    CloudProvider.AUTO -> "智能优选"
+                                    CloudProvider.GOOGLE_CN -> "直连 CN"
+                                    CloudProvider.GOOGLE_GLOBAL -> "海外代理"
+                                    CloudProvider.OFF -> "关闭"
+                                },
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = settings.privacy.cloudProvider.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+
     SectionLabel("核心隐私模式")
     GroupedSurface {
-        CleanSwitchRow("默认全局无痕模式", "不向磁盘写入任何打字记录与词频", settings.privacy.incognitoMode) { v ->
+        CleanSwitchRow("默认全局无痕模式", "开启后强制 100% 离线，不联网也不写盘", settings.privacy.incognitoMode) { v ->
             onUpdatePrivacy { it.copy(incognitoMode = v) }
         }
         CleanInsetDivider()
-        CleanSwitchRow("分应用增强隔离", "切入浏览器、即时通讯及密码工具时自动锁无痕与防截屏", settings.privacy.perAppIsolationEnabled) { v ->
+        CleanSwitchRow("翻墙/敏感 App 自动断网隔离", "切入 Telegram/X/VPN/隐私浏览器/密码工具时自动断网锁无痕与防截屏", settings.privacy.perAppIsolationEnabled) { v ->
             onUpdatePrivacy { it.copy(perAppIsolationEnabled = v) }
         }
         CleanInsetDivider()
@@ -607,8 +683,10 @@ internal fun DictAndBackupSubScreen(
     app: SilentInkApplication,
     settings: AppSettings,
     loadedWordCount: Int,
+    dictSyncProgress: DictSyncProgress?,
     backupPassphrase: String,
     onBackupPassphraseChange: (String) -> Unit,
+    onSyncOnlineDicts: () -> Unit,
     onImportDict: () -> Unit,
     onHotRedeploy: () -> Unit,
     onAddPhrase: (String, String) -> Unit,
@@ -623,14 +701,39 @@ internal fun DictAndBackupSubScreen(
     var phraseCode by remember { mutableStateOf("") }
     var phraseValue by remember { mutableStateOf("") }
 
-    SectionLabel("离线词库管理")
+    SectionLabel("离线大词库与在线热更")
     GroupedSurface {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                text = "已载入 $loadedWordCount 条词条 · 本地词库 ${inventory.totalDictBytes / 1024} KB · 自定义导入 ${inventory.customImportedFiles.size} 个",
+                text = "已载入 $loadedWordCount 条词条（含 Bigram 语法模型与扩展词库）· 本地 ${inventory.totalDictBytes / 1024} KB",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            if (dictSyncProgress != null) {
+                Text(
+                    text = "${dictSyncProgress.stage} (${dictSyncProgress.bytesDownloaded / 1024} KB)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (dictSyncProgress.totalBytes > 0L) {
+                    LinearProgressIndicator(
+                        progress = { (dictSyncProgress.bytesDownloaded.toFloat() / dictSyncProgress.totalBytes.toFloat()).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+            Button(
+                onClick = onSyncOnlineDicts,
+                enabled = dictSyncProgress == null,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (dictSyncProgress != null) "正在同步最新开源词库…" else "一键在线同步最新雾凇开源词库")
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 FilledTonalButton(onClick = onImportDict, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
                     Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))

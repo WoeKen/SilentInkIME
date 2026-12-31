@@ -12,6 +12,9 @@ data class PrivacyAuditReport(
     val cloudBackupDisabledVerified: Boolean,
     val zeroLogPolicyVerified: Boolean,
     val incognitoModeActive: Boolean,
+    val cloudCandidateEnabled: Boolean = false,
+    val cloudProviderName: String = "关闭云候选",
+    val isolatedAppRuleCount: Int = PrivacyConfig.BUILTIN_ISOLATED_APP_HASHES.size,
     val encryptedVaultBytes: Long,
     val clipboardRamCount: Int,
 ) {
@@ -70,6 +73,9 @@ object PrivacySelfAudit {
             cloudBackupDisabledVerified = backupDisabled,
             zeroLogPolicyVerified = true,
             incognitoModeActive = config.incognitoMode,
+            cloudCandidateEnabled = config.cloudCandidateEnabled && config.cloudProvider != CloudProvider.OFF && !config.incognitoMode,
+            cloudProviderName = config.cloudProvider.displayName,
+            isolatedAppRuleCount = PrivacyConfig.BUILTIN_ISOLATED_APP_HASHES.size + config.customIsolatedApps.size,
             encryptedVaultBytes = vault.totalBytesUsed(),
             clipboardRamCount = clipboardCount,
         )

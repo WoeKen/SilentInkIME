@@ -1,11 +1,14 @@
 package io.silentink.ime.rime
 
 import android.content.Context
+import io.silentink.ime.privacy.CloudProvider
 import io.silentink.ime.privacy.DataShredder
 import io.silentink.ime.privacy.EncryptedVault
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +35,7 @@ class RimeEngine(
 ) {
     private val assetManager = LocalAssetManager(context.applicationContext)
     private val fallback = FallbackOfflineEngine()
+    private val cloudClient = CloudPinyinClient()
     private val mutex = Mutex()
     private val dictLoadMutex = Mutex()
     private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -47,6 +51,12 @@ class RimeEngine(
     private var nativeStarted: Boolean = false
     private var incognitoMode: Boolean = true
     private var canWriteLearning: Boolean = false
+    private var cloudAllowedForCurrentField: Boolean = false
+    private var cloudProvider: CloudProvider = CloudProvider.OFF
+    private var activeCloudJob: Job? = null
+    private var activeCloudQuery: String = ""
+    private var activeCloudResults: List<CandidateItem> = emptyList()
+    private var isCloudFetchingNow: Boolean = false
     private var composingBuffer = StringBuilder()
     private var selectedT9Syllable: String? = null
     private var currentAssociations: List<CandidateItem> = emptyList()
@@ -89,10 +99,21 @@ class RimeEngine(
         }
     }
 
-    suspend fun setLearningPolicy(incognito: Boolean, allowLearningWrite: Boolean) = mutex.withLock {
+    suspend fun setLearningPolicy(
+        incognito: Boolean,
+        allowLearningWrite: Boolean,
+        allowCloudCandidate: Boolean = false,
+        cloudProvider: CloudProvider = CloudProvider.OFF,
+    ) = mutex.withLock {
         val incognitoChanged = incognitoMode != incognito
         incognitoMode = incognito
         canWriteLearning = allowLearningWrite && !incognito
+        this.cloudAllowedForCurrentField = allowCloudCandidate && !incognito && cloudProvider != CloudProvider.OFF
+        this.cloudProvider = if (this.cloudAllowedForCurrentField) cloudProvider else CloudProvider.OFF
+        if (!this.cloudAllowedForCurrentField) {
+            cancelCloudLookupLocked()
+            if (incognito) cloudClient.clearMemoryCache()
+        }
         if (incognitoChanged && nativeStarted) {
             RimeNativeBridge.clearComposition()
             RimeNativeBridge.shutdown()
@@ -106,6 +127,10 @@ class RimeEngine(
             if (nativeStarted) RimeNativeBridge.selectSchema(activeSchema.rimeSchemaId)
         }
         publishState()
+    }
+
+    fun clearCloudMemoryCache() {
+        cloudClient.clearMemoryCache()
     }
 
     suspend fun switchSchema(schema: InputSchema) = mutex.withLock {
@@ -268,6 +293,17 @@ class RimeEngine(
         chosen.text
     }
 
+    suspend fun forgetLearnedCandidate(index: Int): String? = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            val chosen = _snapshot.value.candidates.getOrNull(index) ?: return@withLock null
+            val removed = fallback.forgetLearnedWord(chosen.text)
+            if (!removed) return@withLock null
+            persistEncryptedLearningAsync()
+            publishState()
+            chosen.text
+        }
+    }
+
     suspend fun clearAssociations() = mutex.withLock {
         recentCommittedTail = ""
         if (currentAssociations.isNotEmpty()) {
@@ -290,6 +326,7 @@ class RimeEngine(
     suspend fun shredAllLearnedData() = withContext(Dispatchers.IO) {
         mutex.withLock {
             clearCompositionInternal()
+            cloudClient.clearMemoryCache()
             fallback.clearLearnedFreqs()
             vault?.deleteEntry(LEARNED_VAULT_KEY)
             if (nativeStarted) {
@@ -354,8 +391,17 @@ class RimeEngine(
         }
     }
 
+    private fun cancelCloudLookupLocked() {
+        activeCloudJob?.cancel()
+        activeCloudJob = null
+        activeCloudQuery = ""
+        activeCloudResults = emptyList()
+        isCloudFetchingNow = false
+    }
+
     private fun clearCompositionInternal() {
         if (nativeStarted) RimeNativeBridge.clearComposition()
+        cancelCloudLookupLocked()
         composingBuffer.clear()
         pendingPhraseCode.clear()
         pendingPhraseText.clear()
@@ -367,13 +413,38 @@ class RimeEngine(
 
     private fun publishState() {
         val raw = composingBuffer.toString()
-        val (cands, syllables) = fallback.decode(
+        val (offlineCands, syllables) = fallback.decode(
             buffer = raw,
             schema = activeSchema,
             selectedT9Syllable = selectedT9Syllable,
             applyLearnedBoost = !incognitoMode,
             prevContext = recentCommittedTail,
         )
+
+        val eligibleForCloud = cloudAllowedForCurrentField &&
+            !incognitoMode &&
+            cloudProvider != CloudProvider.OFF &&
+            activeSchema == InputSchema.PINYIN_26 &&
+            selectedT9Syllable == null &&
+            raw.length in 3..48 &&
+            raw.all { it in 'a'..'z' }
+
+        val mergedCandidates = if (eligibleForCloud) {
+            if (activeCloudQuery == raw && activeCloudResults.isNotEmpty()) {
+                mergeCloudCandidates(offlineCands, activeCloudResults, raw.length)
+            } else {
+                if (activeCloudQuery != raw) {
+                    scheduleCloudLookupLocked(raw, cloudProvider)
+                }
+                offlineCands
+            }
+        } else {
+            if (activeCloudJob != null || activeCloudResults.isNotEmpty() || isCloudFetchingNow) {
+                cancelCloudLookupLocked()
+            }
+            offlineCands
+        }
+
         val preeditStr = selectedT9Syllable ?: raw
         val displayPreedit = if (selectedT9Syllable != null) {
             selectedT9Syllable!!
@@ -384,18 +455,89 @@ class RimeEngine(
             schema = activeSchema,
             preedit = preeditStr,
             displayPreedit = displayPreedit,
-            candidates = cands,
+            candidates = mergedCandidates,
             associations = if (preeditStr.isEmpty()) currentAssociations else emptyList(),
             t9Syllables = syllables,
             selectedT9Syllable = selectedT9Syllable,
             isNativeLibrimeActive = nativeStarted,
             isIncognitoLocked = incognitoMode,
+            isCloudActive = cloudAllowedForCurrentField && !incognitoMode && cloudProvider != CloudProvider.OFF,
+            isCloudFetching = isCloudFetchingNow,
             loadedWordCount = fallback.loadedWordCount,
         )
+    }
+
+    private fun scheduleCloudLookupLocked(query: String, provider: CloudProvider) {
+        activeCloudJob?.cancel()
+        activeCloudQuery = query
+        activeCloudResults = emptyList()
+        isCloudFetchingNow = true
+        activeCloudJob = bgScope.launch {
+            delay(CLOUD_DEBOUNCE_MS)
+            val fetched = cloudClient.fetchCandidates(query, provider, maxResults = 5)
+            mutex.withLock {
+                if (composingBuffer.toString() == query &&
+                    cloudAllowedForCurrentField &&
+                    !incognitoMode &&
+                    cloudProvider != CloudProvider.OFF
+                ) {
+                    activeCloudQuery = query
+                    activeCloudResults = fetched
+                    isCloudFetchingNow = false
+                    publishState()
+                } else {
+                    isCloudFetchingNow = false
+                }
+            }
+        }
+    }
+
+    private fun mergeCloudCandidates(
+        offline: List<CandidateItem>,
+        cloud: List<CandidateItem>,
+        rawLen: Int,
+    ): List<CandidateItem> {
+        if (cloud.isEmpty()) return offline
+        val result = ArrayList<CandidateItem>(offline.size + cloud.size)
+        val seen = HashSet<String>(offline.size + cloud.size)
+
+        // Preserve user's explicit custom phrase or learned top-1 at slot #0 if present
+        var offlineStartIdx = 0
+        val firstOffline = offline.firstOrNull()
+        if (firstOffline != null && (firstOffline.source == CandidateSource.CUSTOM_PHRASE || firstOffline.comment == "常用")) {
+            result.add(firstOffline)
+            seen.add(firstOffline.text)
+            offlineStartIdx = 1
+        }
+
+        // Promote full-span cloud sentence(s) right up front with ☁ badge (deduplicated against local)
+        val fullCloud = cloud.filter { it.consumedLength >= rawLen }.take(2)
+        for (c in fullCloud) {
+            if (seen.add(c.text)) {
+                result.add(c)
+            }
+        }
+
+        // Append remaining offline candidates cleanly
+        for (i in offlineStartIdx until offline.size) {
+            val item = offline[i]
+            if (seen.add(item.text)) {
+                result.add(item)
+            }
+        }
+
+        // Append any extra cloud partial/alt suggestions
+        for (c in cloud) {
+            if (seen.add(c.text)) {
+                result.add(c)
+            }
+        }
+        return result
     }
 
     companion object {
         private const val KEY_BACKSPACE = 0xff08
         private const val LEARNED_VAULT_KEY = "silentink_learned_freqs.enc"
+        private const val CLOUD_DEBOUNCE_MS = 110L
     }
 }

@@ -86,6 +86,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.silentink.ime.privacy.DataShredder
 import io.silentink.ime.privacy.PrivacySelfAudit
+import io.silentink.ime.updater.DictPackUpdater
+import io.silentink.ime.updater.DictSyncProgress
 import io.silentink.ime.updater.ReleaseUpdater
 import io.silentink.ime.updater.UpdateCheckResult
 import io.silentink.ime.updater.UpdateReleaseInfo
@@ -142,6 +144,7 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
     var route by remember { mutableStateOf(SettingsRoute.HOME) }
     var auditTick by remember { mutableIntStateOf(0) }
     var backupPassphrase by remember { mutableStateOf("") }
+    var dictSyncProgress by remember { mutableStateOf<DictSyncProgress?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     fun showToast(msg: String) {
@@ -190,7 +193,14 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
         )
     }
 
-    LaunchedEffect(settings.privacy.incognitoMode, clipboardEntries.size, auditTick) {
+    LaunchedEffect(
+        settings.privacy.incognitoMode,
+        settings.privacy.cloudCandidateEnabled,
+        settings.privacy.cloudProvider,
+        settings.privacy.customIsolatedApps.size,
+        clipboardEntries.size,
+        auditTick,
+    ) {
         auditReport = withContext(Dispatchers.IO) {
             PrivacySelfAudit.runAudit(context, settings.privacy, app.vault, clipboardEntries.size)
         }
@@ -347,8 +357,33 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
                     app = app,
                     settings = settings,
                     loadedWordCount = loadedWordCount,
+                    dictSyncProgress = dictSyncProgress,
                     backupPassphrase = backupPassphrase,
                     onBackupPassphraseChange = { backupPassphrase = it },
+                    onSyncOnlineDicts = {
+                        if (dictSyncProgress == null) {
+                            scope.launch {
+                                dictSyncProgress = DictSyncProgress("", 0L, -1L, "正在连接开源词库源…")
+                                val res = DictPackUpdater.syncLatestRimeIceDicts(
+                                    sharedDataDir = app.rimeEngine.getAssetManager().sharedDataDir,
+                                    mirrorPrefix = app.settingsStore.settings.value.updater.customMirrorPrefix,
+                                    onProgress = { p -> dictSyncProgress = p },
+                                )
+                                res.fold(
+                                    onSuccess = { info ->
+                                        dictSyncProgress = DictSyncProgress("", 1L, 1L, "正在重建离线 Bigram 索引…")
+                                        app.rimeEngine.hotRedeploy()
+                                        dictSyncProgress = null
+                                        showToast("已同步 ${info.updatedFiles.size} 个最新开源词库并重建索引")
+                                    },
+                                    onFailure = { err ->
+                                        dictSyncProgress = null
+                                        showToast("词库更新失败：${err.message}")
+                                    },
+                                )
+                            }
+                        }
+                    },
                     onImportDict = { dictImportLauncher.launch(arrayOf("*/*")) },
                     onHotRedeploy = {
                         scope.launch {
@@ -460,7 +495,7 @@ private fun HomeHubScreen(
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
-            text = "SilentInk v$currentCleanVersion · 键盘零联网 · 零日志 · 零审查",
+            text = "SilentInk v$currentCleanVersion · 离线大模型 · 隐私围栏 · 零日志",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -506,7 +541,7 @@ private fun HomeHubScreen(
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = "键盘零联网 · 禁云备份 · ${if (settings.privacy.incognitoMode) "无痕零落盘" else "本地加密"}",
+                    text = "${if (auditReport.cloudCandidateEnabled) "日常☁增强 · 敏感App断网" else "全场景纯离线"} · 禁云备份 · ${if (settings.privacy.incognitoMode) "无痕零落盘" else "本地加密"}",
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
                     color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
@@ -626,8 +661,8 @@ private fun HomeHubScreen(
                 icon = Icons.Rounded.Shield,
                 iconBg = MaterialTheme.colorScheme.tertiaryContainer,
                 iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                title = "隐私与剪贴板安全",
-                subtitle = "${if (settings.privacy.incognitoMode) "无痕开" else "无痕关"} · ${if (settings.privacy.perAppIsolationEnabled) "增强隔离开" else "隔离关"}",
+                title = "隐私围栏与云候选",
+                subtitle = "${if (auditReport.cloudCandidateEnabled) "日常☁云增强开" else if (settings.privacy.incognitoMode) "全局无痕纯离线" else "纯离线学习"} · 敏感隔离${if (settings.privacy.perAppIsolationEnabled) "开" else "关"}",
                 onClick = { onNavigate(SettingsRoute.PRIVACY_SETTINGS) },
             )
             CleanInsetDivider()

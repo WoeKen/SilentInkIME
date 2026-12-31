@@ -217,6 +217,26 @@ class FallbackOfflineEngineTest {
 
             val nextAfterNizai = engine.predictNextWords("你在")
             assertTrue("Next-word after 你在 -> 干嘛", nextAfterNizai.any { it.text == "干嘛" })
+
+            // 6. v2.0.0 Smart Typo Repair v2 (cleanly-segmentable fast-typing slips)
+            val (typoSheme, _) = engine.decode("sheme", InputSchema.PINYIN_26)
+            assertTrue("Typo sheme -> 什么, got: ${typoSheme.take(4).map { it.text }}", typoSheme.take(3).any { it.text == "什么" })
+
+            val (typoZidao, _) = engine.decode("zidao", InputSchema.PINYIN_26)
+            assertTrue("Typo zidao -> 知道, got: ${typoZidao.take(4).map { it.text }}", typoZidao.take(3).any { it.text == "知道" })
+
+            val (typoInline, _) = engine.decode("nizaisheme", InputSchema.PINYIN_26)
+            assertTrue("Inline typo nizaisheme -> 你在什么, got: ${typoInline.take(5).map { it.text }}", typoInline.take(4).any { it.text == "你在什么" })
+
+            // 7. v2.0.0 Statistical Bigram LM long sentence offline decoding (>25 letters)
+            val (longDinner, _) = engine.decode("jintianwanshangquchihuoguo", InputSchema.PINYIN_26)
+            assertEquals("今天晚上去吃火锅", longDinner.first().text)
+
+            // 8. v2.0.0 Forget wrongly learned word
+            engine.recordLearnedWord("nihao", "错词测试")
+            assertTrue(engine.decode("nihao", InputSchema.PINYIN_26).first.any { it.text == "错词测试" })
+            assertTrue(engine.forgetLearnedWord("错词测试"))
+            assertTrue(engine.decode("nihao", InputSchema.PINYIN_26).first.none { it.text == "错词测试" })
         } finally {
             tempDir.deleteRecursively()
         }

@@ -1,7 +1,9 @@
 package io.silentink.ime.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,11 +40,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.silentink.ime.rime.CandidateSource
 import io.silentink.ime.rime.EngineSnapshot
 
 /**
- * Minimalist 6-control toolbar + spaced-syllable candidate strip + offline next-word association bar (v1.4.0).
+ * Minimalist 6-control toolbar + spaced-syllable candidate strip + cloud badges + offline next-word association bar (v2.0.0).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun KeyboardToolbarAndCandidates(
     snapshot: EngineSnapshot,
@@ -112,13 +116,35 @@ fun KeyboardToolbarAndCandidates(
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
                         text = when {
-                            isHighSensitivityApp -> "增强隔离"
-                            incognitoActive -> "无痕"
-                            else -> "加密学习"
+                            isHighSensitivityApp -> "隔离·纯离线"
+                            incognitoActive -> "无痕·纯离线"
+                            snapshot.isCloudActive && snapshot.isCloudFetching -> "☁ 检索中"
+                            snapshot.isCloudActive -> "☁ 云增强"
+                            else -> "离线学习"
                         },
-                        color = palette.incognitoBadgeFg.copy(alpha = 0.85f),
+                        color = if (snapshot.isCloudActive && !incognitoActive && !isHighSensitivityApp) {
+                            palette.accentKeyBackground.copy(alpha = 0.9f)
+                        } else {
+                            palette.incognitoBadgeFg.copy(alpha = 0.85f)
+                        },
                         fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
                     )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onAction(KeyboardAction.ClearComposition) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "清空重输",
+                            tint = palette.keySubText.copy(alpha = 0.8f),
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
                 // Candidate bar
                 Row(
@@ -136,11 +162,19 @@ fun KeyboardToolbarAndCandidates(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         snapshot.candidates.forEachIndexed { idx, candidate ->
+                            val isCloud = candidate.source == CandidateSource.CLOUD
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (idx == 0) palette.keyBackground else palette.toolbarBackground)
-                                    .clickable { onAction(KeyboardAction.SelectCandidate(idx)) }
+                                    .combinedClickable(
+                                        onClick = { onAction(KeyboardAction.SelectCandidate(idx)) },
+                                        onLongClick = {
+                                            if (candidate.comment == "常用") {
+                                                onAction(KeyboardAction.ForgetCandidate(idx))
+                                            }
+                                        },
+                                    )
                                     .padding(horizontal = 12.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -154,7 +188,11 @@ fun KeyboardToolbarAndCandidates(
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = candidate.comment,
-                                        color = palette.keySubText.copy(alpha = 0.72f),
+                                        color = if (isCloud) {
+                                            palette.accentKeyBackground.copy(alpha = 0.85f)
+                                        } else {
+                                            palette.keySubText.copy(alpha = 0.72f)
+                                        },
                                         fontSize = 10.sp,
                                     )
                                 }
@@ -329,8 +367,9 @@ fun KeyboardToolbarAndCandidates(
                         Text(
                             text = when {
                                 isPasswordMuted -> "密码静音"
-                                isHighSensitivityApp -> "增强隔离"
+                                isHighSensitivityApp -> "隔离·离线"
                                 incognitoActive -> "无痕"
+                                snapshot.isCloudActive -> "☁ 学习"
                                 else -> "学习"
                             },
                             color = palette.incognitoBadgeFg,

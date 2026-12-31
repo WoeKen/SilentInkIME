@@ -117,6 +117,7 @@ enum class CandidateSource {
     HANDWRITING,
     VOICE,
     FALLBACK_OFFLINE,
+    CLOUD,
 }
 
 data class EngineSnapshot(
@@ -129,5 +130,7 @@ data class EngineSnapshot(
     val selectedT9Syllable: String? = null,
     val isNativeLibrimeActive: Boolean = false,
     val isIncognitoLocked: Boolean = true,
+    val isCloudActive: Boolean = false,
+    val isCloudFetching: Boolean = false,
     val loadedWordCount: Int = 0,
 )

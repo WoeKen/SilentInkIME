@@ -23,7 +23,7 @@ internal class DictIndexSnapshot(
     val pinyinIndex: Map<String, List<WeightedWord>>,
     val initialsIndex: Map<String, List<WeightedWord>>,
     val singleLetterIndex: Map<Char, List<WeightedWord>>,
-    val assocIndex: Map<String, List<String>>,
+    val assocIndex: Map<String, List<WeightedWord>>,
     val validSyllables: Set<String>,
     val englishWords: List<String>,
     val wordCount: Int,
@@ -81,6 +81,7 @@ class FallbackOfflineEngine {
             File(sharedDataDir, "rime_index_v4.bin").delete()
             File(sharedDataDir, "rime_index_v5.bin").delete()
             File(sharedDataDir, "rime_index_v6.bin").delete()
+            File(sharedDataDir, "rime_index_v7.bin").delete()
         }
         val cacheFile = File(sharedDataDir, BINARY_CACHE_NAME)
 
@@ -151,6 +152,21 @@ class FallbackOfflineEngine {
         learnedFreqs.clear()
     }
 
+    /** Removes a wrongly learned word from all learned code buckets (triggered by long-pressing a candidate). */
+    fun forgetLearnedWord(word: String): Boolean {
+        if (word.isBlank()) return false
+        var removed = false
+        val iter = learnedFreqs.entries.iterator()
+        while (iter.hasNext()) {
+            val entry = iter.next()
+            if (entry.value.remove(word) != null) {
+                removed = true
+                if (entry.value.isEmpty()) iter.remove()
+            }
+        }
+        return removed
+    }
+
     fun addCustomEntries(entries: Map<String, List<String>>) {
         entries.forEach { (code, words) ->
             customEntries[code.lowercase()] = words.distinct()
@@ -167,15 +183,20 @@ class FallbackOfflineEngine {
         val snap = index
         val out = LinkedHashSet<String>()
 
-        // Check longest suffixes first (up to 7 chars for proverbs/verses, down to 1 char)
+        // 1. Statistical Bigram spoken/literary core predictions (highest relevance)
+        ChineseBigramPack.getTopNextWords(clean).forEach {
+            if (out.size < maxResults) out.add(it)
+        }
+
+        // 2. Check longest suffixes first (up to 7 chars for proverbs/verses, down to 1 char)
         val maxLookback = minOf(clean.length, 7)
         for (len in maxLookback downTo 1) {
             val suffix = clean.takeLast(len)
             CuratedChinesePack.CONTEXT_ASSOCIATIONS[suffix]?.forEach {
                 if (out.size < maxResults) out.add(it)
             }
-            snap.assocIndex[suffix]?.forEach {
-                if (out.size < maxResults) out.add(it)
+            snap.assocIndex[suffix]?.forEach { item ->
+                if (out.size < maxResults) out.add(item.text)
             }
             if (out.size >= maxResults) break
         }
@@ -367,19 +388,29 @@ class FallbackOfflineEngine {
             }
         }
 
+        // Smart Typo Repair v2: direct fast-typing typo fixes EVEN when cleanly segmentable
+        // (e.g. "sheme" -> "什么", "zidao" -> "知道", "gmma" -> "干嘛", "xihuang" -> "喜欢")
+        ChineseBigramPack.COMMON_TYPO_REPAIRS[query]?.forEach { fixedQuery ->
+            if (fixedQuery != query) {
+                snap.pinyinIndex[fixedQuery]?.take(3)?.forEach {
+                    addUnique(it.text, "", rawBufferLen)
+                }
+            }
+        }
+
         // Sogou-style 2-syllable prefix -> full 4-char idiom auto-completion:
         // Works EVEN when the first 2 chars aren't a standalone word (e.g. "huashe" -> "画蛇添足", "shouzhu" -> "守株待兔", "yifan" -> "一帆风顺")!
         if (query.length in 3..12) {
             snap.assocIndex["~$query"]?.take(3)?.forEach { fullIdiom ->
-                addUnique(fullIdiom, "", rawBufferLen)
+                addUnique(fullIdiom.text, "", rawBufferLen)
             }
         }
         if (exactTopWord != null && exactTopWord.length == 2) {
             snap.assocIndex[exactTopWord]?.asSequence()
-                ?.filter { it.length == 2 }
+                ?.filter { it.text.length == 2 }
                 ?.take(2)
                 ?.forEach { tail ->
-                    addUnique(exactTopWord + tail, "", rawBufferLen)
+                    addUnique(exactTopWord + tail.text, "", rawBufferLen)
                 }
         }
 
@@ -400,12 +431,27 @@ class FallbackOfflineEngine {
             }
         }
 
-        if (query.length in 3..32) {
+        if (query.length in 3..48) {
             val beamSentences = beamViterbiDecode(snap, query, beamWidth = 6, prevContext = prevContext)
             if (cleanlySegmentable) {
                 // 1. Place top 3 full-sentence decodings first (e.g. 干嘛 + 干吗 variants)
                 beamSentences.take(3).forEach { sent ->
                     addUnique(sent.text, "", rawBufferLen)
+                }
+                // 1b. Inline typo fragment repair inside cleanly-segmentable sentences
+                //     (e.g. "nizaisheme" -> "nizaishenme" -> "你在什么")
+                if (query.length >= 6) {
+                    for ((badFrag, goodFrag) in ChineseBigramPack.INLINE_TYPO_FRAGMENTS) {
+                        if (query.contains(badFrag)) {
+                            val patched = query.replace(badFrag, goodFrag)
+                            if (patched.length <= 48) {
+                                beamViterbiDecode(snap, patched, beamWidth = 2, prevContext = prevContext)
+                                    .take(1)
+                                    .forEach { addUnique(it.text, "", rawBufferLen) }
+                            }
+                            break
+                        }
+                    }
                 }
             } else {
                 // 1. Place top 1 literal decoding, then immediately surface cleanly-segmentable typo repairs
@@ -683,7 +729,7 @@ class FallbackOfflineEngine {
         for (i in 0 until n) {
             val currStates = beams[i]
             if (currStates.isEmpty()) continue
-            val maxSpan = minOf(n, i + 26)
+            val maxSpan = minOf(n, i + 28)
 
             for (j in (i + 1)..maxSpan) {
                 val sub = query.substring(i, j)
@@ -740,32 +786,16 @@ class FallbackOfflineEngine {
 
                     for (prev in currStates) {
                         val assocBonus = if (prev.segments.isNotEmpty()) {
-                            val lastSeg = prev.segments.last()
-                            val curatedHits = CuratedChinesePack.CONTEXT_ASSOCIATIONS[lastSeg]
-                            val assoc2 = snap.assocIndex[lastSeg]
-                            val assoc1 = snap.assocIndex[lastSeg.takeLast(1)]
-                            when {
-                                curatedHits != null && cand.text in curatedHits -> 3.6
-                                assoc2 != null && cand.text in assoc2 -> 2.4
-                                assoc1 != null && cand.text in assoc1 -> 1.5
-                                else -> 0.0
-                            }
+                            computeBigramTransitionBonus(snap, prev.segments.last(), cand.text)
                         } else if (ctxSuffixes.isNotEmpty()) {
-                            // Cross-commit contextual bigram boost (e.g. just committed "老叟" -> typing "xiwantong" boosts "戏顽童"!)
-                            var boost = 0.0
+                            // Cross-commit contextual Bigram LM boost (e.g. committed "老叟" -> typing "xiwantong" boosts "戏顽童"!)
+                            var bestBoost = 0.0
                             for (suf in ctxSuffixes) {
-                                val curated = CuratedChinesePack.CONTEXT_ASSOCIATIONS[suf]
-                                if (curated != null && cand.text in curated) {
-                                    boost = 4.2
-                                    break
-                                }
-                                val assoc = snap.assocIndex[suf]
-                                if (assoc != null && cand.text in assoc) {
-                                    boost = if (suf.length >= 2) 3.0 else 1.6
-                                    break
-                                }
+                                val b = computeBigramTransitionBonus(snap, suf, cand.text)
+                                if (b > bestBoost) bestBoost = b
+                                if (bestBoost >= 4.2) break
                             }
-                            boost
+                            bestBoost
                         } else {
                             0.0
                         }
@@ -810,6 +840,33 @@ class FallbackOfflineEngine {
             .sortedByDescending { it.score }
             .distinctBy { it.text }
             .take(beamWidth)
+    }
+
+    private fun computeBigramTransitionBonus(
+        snap: DictIndexSnapshot,
+        prevWord: String,
+        nextWord: String,
+    ): Double {
+        // 1. Handcrafted statistical spoken/literary Bigram core P(nextWord | prevWord)
+        val coreBoost = ChineseBigramPack.getBigramBonus(prevWord, nextWord).toDouble()
+        if (coreBoost > 0.0) return coreBoost
+
+        // 2. Curated idioms/proverbs associations
+        val curatedHits = CuratedChinesePack.CONTEXT_ASSOCIATIONS[prevWord]
+        if (curatedHits != null && nextWord in curatedHits) return 4.2
+
+        // 3. Corpus-derived weighted Bigram log-probability from Rime Ice base+ext dictionaries
+        snap.assocIndex[prevWord]?.firstOrNull { it.text == nextWord }?.let { hit ->
+            val logFactor = ln((hit.weight.coerceAtLeast(100) + 200.0) / 1000.0).coerceIn(0.0, 2.8)
+            return 1.6 + 0.42 * logFactor
+        }
+        if (prevWord.length > 1) {
+            snap.assocIndex[prevWord.takeLast(1)]?.firstOrNull { it.text == nextWord }?.let { hit ->
+                val logFactor = ln((hit.weight.coerceAtLeast(100) + 200.0) / 1000.0).coerceIn(0.0, 2.4)
+                return 1.0 + 0.28 * logFactor
+            }
+        }
+        return 0.0
     }
 
     private fun computeTokenLogScore(
@@ -1120,6 +1177,11 @@ class FallbackOfflineEngine {
         if (fileOthers.exists()) {
             count += parseChineseRimeDict(fileOthers, minWeight = 0, isCore = true, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
         }
+        // Deep A-to-Z modern vocabulary from ext.dict.yaml (3-5 char pure-CJK non-duplicate phrases: places, pop culture, idioms, tech)
+        val fileExt = File(cnDir, "ext.dict.yaml")
+        if (fileExt.exists()) {
+            count += parseChineseRimeDict(fileExt, minWeight = 0, isCore = false, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
+        }
         // Merge curated literary idioms, folk sayings, proverbs & high-frequency colloquial sentences
         count += mergeCuratedChinesePack(pyRaw, initRaw, assocRaw)
         customDir.listFiles()?.forEach { file ->
@@ -1156,10 +1218,10 @@ class FallbackOfflineEngine {
         }
         singleLetterRaw.clear()
 
-        val assocFinal = HashMap<String, List<String>>(assocRaw.size)
+        val assocFinal = HashMap<String, List<WeightedWord>>(assocRaw.size)
         for ((prefix, list) in assocRaw) {
             list.sortByDescending { it.weight }
-            val top = list.asSequence().map { it.text }.distinct().take(10).toList()
+            val top = list.distinctBy { it.text }.take(12)
             if (top.isNotEmpty()) assocFinal[prefix] = top
         }
         assocRaw.clear()
@@ -1263,8 +1325,10 @@ class FallbackOfflineEngine {
 
                 val compactKey = rawPinyin.replace(" ", "")
                 if (compactKey.isNotEmpty() && compactKey.length <= 28 && compactKey.all { it in 'a'..'z' }) {
-                    // For ext.dict.yaml (non-core), only add concise 2-4 char modern terms not already in base
-                    if (!isCore && (compactKey in pyMap || word.length !in 2..4)) continue
+                    // For ext.dict.yaml (non-core), add clean 3-5 char pure-CJK modern phrases not already in base
+                    if (!isCore) {
+                        if (compactKey in pyMap || word.length !in 3..5 || !word.all { it in '\u4E00'..'\u9FFF' }) continue
+                    }
                     val bucket = pyMap.getOrPut(compactKey) { ArrayList(4) }
                     bucket.add(WeightedWord(word, weight))
                     added++
@@ -1399,7 +1463,10 @@ class FallbackOfflineEngine {
             for ((k, list) in snap.assocIndex) {
                 out.writeUTF(k)
                 out.writeShort(list.size)
-                for (w in list) out.writeUTF(w)
+                for (item in list) {
+                    out.writeUTF(item.text)
+                    out.writeInt(item.weight)
+                }
             }
 
             out.writeInt(snap.englishWords.size)
@@ -1451,12 +1518,12 @@ class FallbackOfflineEngine {
             }
 
             val assocCount = inp.readInt()
-            val assocMap = HashMap<String, List<String>>(assocCount)
+            val assocMap = HashMap<String, List<WeightedWord>>(assocCount)
             repeat(assocCount) {
                 val k = inp.readUTF()
                 val n = inp.readUnsignedShort()
-                val list = ArrayList<String>(n)
-                repeat(n) { list.add(inp.readUTF()) }
+                val list = ArrayList<WeightedWord>(n)
+                repeat(n) { list.add(WeightedWord(inp.readUTF(), inp.readInt())) }
                 assocMap[k] = list
             }
 
@@ -1567,9 +1634,13 @@ class FallbackOfflineEngine {
             pyMap[compactKey] = (pyMap[compactKey].orEmpty() + WeightedWord(entry.text, entry.weight))
                 .distinctBy { it.text }
         }
-        val mergedAssoc = HashMap<String, List<String>>(assocMap)
+        val mergedAssoc = HashMap<String, List<WeightedWord>>(assocMap.size + CuratedChinesePack.CONTEXT_ASSOCIATIONS.size)
+        assocMap.forEach { (k, v) ->
+            mergedAssoc[k] = v.mapIndexed { idx, w -> WeightedWord(w, 200_000 - idx * 10_000) }
+        }
         CuratedChinesePack.CONTEXT_ASSOCIATIONS.forEach { (k, v) ->
-            mergedAssoc[k] = (v + mergedAssoc[k].orEmpty()).distinct()
+            val curated = v.mapIndexed { idx, w -> WeightedWord(w, 500_000 - idx * 10_000) }
+            mergedAssoc[k] = (curated + mergedAssoc[k].orEmpty()).distinctBy { it.text }
         }
         return DictIndexSnapshot(
             pinyinIndex = pyMap,
@@ -1655,7 +1726,7 @@ class FallbackOfflineEngine {
     )
 
     companion object {
-        private const val BINARY_CACHE_NAME = "rime_index_v7.bin"
-        private const val BINARY_CACHE_MAGIC = 0x53494B37 // "SIK7"
+        private const val BINARY_CACHE_NAME = "rime_index_v8.bin"
+        private const val BINARY_CACHE_MAGIC = 0x53494B38 // "SIK8"
     }
 }

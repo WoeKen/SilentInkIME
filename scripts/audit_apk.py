@@ -63,9 +63,12 @@ AUDIT_SELF_ALLOWLIST = {
     "PrivacySelfAudit.kt",
 }
 
-# The ONLY file permitted to use JDK java.net.URL / HttpURLConnection (strictly scoped to WoeKen/SilentInkIME updater)
+# The ONLY files permitted to use JDK java.net.URL / HttpsURLConnection
+# (strictly audited HTTPS-only allowlisted endpoints: GitHub Releases, Rime Ice dicts, Google Input Tools)
 UPDATER_NETWORK_ALLOWLIST = {
     "ReleaseUpdater.kt",
+    "DictPackUpdater.kt",
+    "CloudPinyinClient.kt",
 }
 
 
@@ -92,6 +95,26 @@ def audit_source_tree() -> list[str]:
             errors.append("[UPDATER] ReleaseUpdater.kt must target WoeKen/SilentInkIME only")
         if "HttpsURLConnection" not in updater_text:
             errors.append("[UPDATER] ReleaseUpdater.kt must enforce HttpsURLConnection")
+
+    # Verify DictPackUpdater.kt stays strictly bound to iDvel/rime-ice and HTTPS-only
+    dict_updater_file = ROOT / "app" / "src" / "main" / "kotlin" / "io" / "silentink" / "ime" / "updater" / "DictPackUpdater.kt"
+    if dict_updater_file.exists():
+        dict_text = dict_updater_file.read_text(encoding="utf-8", errors="ignore")
+        if "https://raw.githubusercontent.com/iDvel/rime-ice/main/cn_dicts/" not in dict_text:
+            errors.append("[DICT_UPDATER] DictPackUpdater.kt must target official iDvel/rime-ice cn_dicts only")
+        if "HttpsURLConnection" not in dict_text:
+            errors.append("[DICT_UPDATER] DictPackUpdater.kt must enforce HttpsURLConnection")
+
+    # Verify CloudPinyinClient.kt enforces strict ASCII-only pinyin sanitization & HTTPS-only Google Input Tools allowlist
+    cloud_file = ROOT / "engine-rime" / "src" / "main" / "kotlin" / "io" / "silentink" / "ime" / "rime" / "CloudPinyinClient.kt"
+    if cloud_file.exists():
+        cloud_text = cloud_file.read_text(encoding="utf-8", errors="ignore")
+        if "HttpsURLConnection" not in cloud_text:
+            errors.append("[CLOUD] CloudPinyinClient.kt must enforce HttpsURLConnection")
+        if 'Regex("^[a-z]{2,48}$")' not in cloud_text:
+            errors.append("[CLOUD] CloudPinyinClient.kt must enforce strict ASCII-only pinyin regex sanitization")
+        if '"www.google.cn"' not in cloud_text or '"inputtools.google.com"' not in cloud_text:
+            errors.append("[CLOUD] CloudPinyinClient.kt must keep hardcoded Google Input Tools host allowlist")
 
     # Verify all AndroidManifest.xml files
     android_ns = "{http://schemas.android.com/apk/res/android}"

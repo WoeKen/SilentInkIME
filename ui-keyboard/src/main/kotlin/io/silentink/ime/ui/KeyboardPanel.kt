@@ -50,6 +50,8 @@ sealed interface KeyboardAction {
     data object ToggleShift : KeyboardAction
     data class MoveCursor(val delta: Int) : KeyboardAction
     data class SelectCandidate(val index: Int) : KeyboardAction
+    data class ForgetCandidate(val index: Int) : KeyboardAction
+    data object ClearComposition : KeyboardAction
     data class SelectAssociation(val index: Int) : KeyboardAction
     data object DismissAssociations : KeyboardAction
     data class SelectT9Syllable(val syllable: String) : KeyboardAction
