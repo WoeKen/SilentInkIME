@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.view.KeyEvent
@@ -92,6 +93,7 @@ class SilentInkImeService :
     private val toolbarNotice = MutableStateFlow<String?>(null)
     private val undoDeleteBuffer = MutableStateFlow<String?>(null)
     private var noticeJob: Job? = null
+    private var currentComposeView: ComposeView? = null
     private val actionQueue = Channel<KeyboardAction>(Channel.UNLIMITED)
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
@@ -147,17 +149,47 @@ class SilentInkImeService :
         }
     }
 
+    private fun ensureWindowViewTreeOwners() {
+        val decor = window?.window?.decorView ?: return
+        decor.setViewTreeLifecycleOwner(this)
+        decor.setViewTreeViewModelStoreOwner(this)
+        decor.setViewTreeSavedStateRegistryOwner(this)
+    }
+
+    private fun moveLifecycleToResumed() {
+        val state = lifecycleRegistry.currentState
+        if (state == Lifecycle.State.DESTROYED) return
+        if (state < Lifecycle.State.CREATED) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
+        }
+        if (lifecycleRegistry.currentState < Lifecycle.State.STARTED) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
+        }
+        if (lifecycleRegistry.currentState < Lifecycle.State.RESUMED) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+    }
+
+    /** Modern Sogou/Gboard behavior: never switch into legacy white fullscreen extract mode in landscape. */
+    override fun onEvaluateFullscreenMode(): Boolean = false
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        // Dispose stale ComposeView cleanly before InputMethodService re-inflates views on rotation
+        runCatching { currentComposeView?.disposeComposition() }
+        currentComposeView = null
+        ensureWindowViewTreeOwners()
+        super.onConfigurationChanged(newConfig)
+        ensureWindowViewTreeOwners()
+        moveLifecycleToResumed()
+    }
+
     override fun onCreateInputView(): View {
-        val decor = window?.window?.decorView
-        decor?.setViewTreeLifecycleOwner(this)
-        decor?.setViewTreeViewModelStoreOwner(this)
-        decor?.setViewTreeSavedStateRegistryOwner(this)
+        runCatching { currentComposeView?.disposeComposition() }
+        ensureWindowViewTreeOwners()
+        moveLifecycleToResumed()
 
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-
-        return ComposeView(this).apply {
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        val view = ComposeView(this).apply {
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
             setViewTreeLifecycleOwner(this@SilentInkImeService)
             setViewTreeViewModelStoreOwner(this@SilentInkImeService)
             setViewTreeSavedStateRegistryOwner(this@SilentInkImeService)
@@ -195,13 +227,14 @@ class SilentInkImeService :
                 )
             }
         }
+        currentComposeView = view
+        return view
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        if (lifecycleRegistry.currentState != Lifecycle.State.RESUMED) {
-            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-        }
+        ensureWindowViewTreeOwners()
+        moveLifecycleToResumed()
         val settings = app.settingsStore.settings.value
         val policy = FieldPrivacyClassifier.classify(info, settings.privacy)
         fieldPolicy.value = policy
@@ -234,11 +267,16 @@ class SilentInkImeService :
     }
 
     override fun onDestroy() {
+        runCatching { currentComposeView?.disposeComposition() }
+        currentComposeView = null
         runCatching { systemClipboard.removePrimaryClipChangedListener(clipListener) }
         runCatching { unregisterReceiver(screenOffReceiver) }
         app.voiceEngine.cancelAndShred()
+        actionQueue.close()
         serviceScope.cancel()
-        lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        if (lifecycleRegistry.currentState != Lifecycle.State.DESTROYED) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
+        }
         store.clear()
         super.onDestroy()
     }

@@ -1,5 +1,6 @@
 package io.silentink.ime.ui
 
+import android.content.res.Configuration
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
@@ -49,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -150,14 +153,29 @@ fun QwertyAndCodingLayout(
     val gapV = uiConfig.keyVerticalGapDp.dp
     val radius = RoundedCornerShape(uiConfig.keyCornerRadiusDp.dp)
 
-    val keyRowHeight = ((uiConfig.keyboardHeightDp - 64) / 4).coerceIn(38, 62).dp
-    val bottomRowHeight = (keyRowHeight.value * 0.94f).coerceIn(38f, 56f).dp
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val keyRowHeight = if (isLandscape) {
+        (((uiConfig.keyboardHeightDp - 64) / 4) * 0.78f).toInt().coerceIn(34, 44).dp
+    } else {
+        ((uiConfig.keyboardHeightDp - 64) / 4).coerceIn(38, 62).dp
+    }
+    val bottomRowHeight = if (isLandscape) {
+        (keyRowHeight.value * 0.92f).coerceIn(34f, 42f).dp
+    } else {
+        (keyRowHeight.value * 0.94f).coerceIn(38f, 56f).dp
+    }
 
     val glidePoints = remember { mutableStateListOf<Offset>() }
     var isGlidingActive by remember { mutableStateOf(false) }
     var letterGridSize by remember { mutableStateOf(IntSize.Zero) }
     var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var activeOverlay by remember { mutableStateOf<ActiveKeyOverlay?>(null) }
+
+    LaunchedEffect(isLandscape) {
+        activeOverlay = null
+        glidePoints.clear()
+        isGlidingActive = false
+    }
 
     Box(
         modifier = Modifier
@@ -547,7 +565,8 @@ fun QwertyAndCodingLayout(
             val containerWidth = rootCoords?.size?.width?.toFloat() ?: 0f
             val w = if (overlay.showAlts) altsWidthPx else bubbleWidthPx
             val rawX = overlay.anchorCenterX - w / 2f
-            val clampedX = if (containerWidth > w) rawX.coerceIn(4f, containerWidth - w - 4f) else 4f
+            val maxX = (containerWidth - w - 4f).coerceAtLeast(4f)
+            val clampedX = if (containerWidth > w + 8f) rawX.coerceIn(4f, maxX) else 4f
             val yPos = (overlay.anchorTopY - bubbleHeightPx - liftOffsetPx).coerceAtLeast(0f)
 
             Box(

@@ -1,5 +1,6 @@
 package io.silentink.ime.ui
 
+import android.content.res.Configuration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,10 +62,11 @@ fun T9NineKeyLayout(
     val gapH = uiConfig.keyHorizontalGapDp.dp
     val gapV = uiConfig.keyVerticalGapDp.dp
 
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(214.dp)
+            .height(if (isLandscape) 164.dp else 214.dp)
             .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(gapH),
     ) {

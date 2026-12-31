@@ -1,5 +1,6 @@
 package io.silentink.ime.ui
 
+import android.content.res.Configuration
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,6 +65,11 @@ import io.silentink.ime.rime.InputSchema
 import io.silentink.ime.voice.VoiceUiState
 
 @Composable
+private fun adaptivePanelHeight(): androidx.compose.ui.unit.Dp {
+    return if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) 164.dp else 216.dp
+}
+
+@Composable
 fun ClipboardPanel(
     entries: List<ClipboardEntry>,
     burnAfterPaste: Boolean,
@@ -72,7 +79,7 @@ fun ClipboardPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(216.dp)
+            .height(adaptivePanelHeight())
             .padding(8.dp),
     ) {
         Row(
@@ -197,7 +204,7 @@ fun EmojiAndSymbolsPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(216.dp)
+            .height(adaptivePanelHeight())
             .padding(6.dp),
     ) {
         Row(
@@ -272,7 +279,7 @@ fun TextEditPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(216.dp)
+            .height(adaptivePanelHeight())
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -399,7 +406,7 @@ fun OfflineVoicePanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(216.dp)
+            .height(adaptivePanelHeight())
             .padding(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
@@ -481,7 +488,7 @@ fun OfflineHandwritingPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(216.dp)
+            .height(adaptivePanelHeight())
             .padding(6.dp),
     ) {
         // Candidate strip for recognized handwritten characters
@@ -607,7 +614,7 @@ fun SchemaAndModePickerPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(216.dp)
+            .height(adaptivePanelHeight())
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
