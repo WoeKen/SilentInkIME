@@ -45,21 +45,21 @@ jobs:
           gradle-version: "8.4"
 
       - name: Restore Release Signing Keystore from Encrypted Secrets
-        if: ${{ secrets.SILENTINK_KEYSTORE_B64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.SILENTINK_KEYSTORE_B64 }}
           STORE_PASS: ${{ secrets.SILENTINK_KEYSTORE_PASS }}
           KEY_ALIAS: ${{ secrets.SILENTINK_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.SILENTINK_KEY_PASS }}
         run: |
-          mkdir -p keystore
-          printf '%s' "$KEYSTORE_B64" | base64 -d > keystore/silentink-release.jks
-          cat > keystore.properties <<EOF
-          storeFile=../keystore/silentink-release.jks
-          storePassword=${STORE_PASS}
-          keyAlias=${KEY_ALIAS}
-          keyPassword=${KEY_PASS}
-          EOF
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p keystore
+            printf '%s' "$KEYSTORE_B64" | base64 -d > keystore/silentink-release.jks
+            printf 'storeFile=../keystore/silentink-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+              "$STORE_PASS" "$KEY_ALIAS" "$KEY_PASS" > keystore.properties
+            echo "Release keystore restored from GitHub Actions Secrets."
+          else
+            echo "No release keystore secret configured; falling back to debug signing."
+          fi
 
       - name: Fetch All-in-One Offline Dictionaries, Shape Tables & Voice Model
         run: |
