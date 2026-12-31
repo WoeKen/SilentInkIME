@@ -26,9 +26,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -65,6 +65,7 @@ import io.silentink.ime.voice.VoiceUiState
 @Composable
 fun ClipboardPanel(
     entries: List<ClipboardEntry>,
+    burnAfterPaste: Boolean,
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
@@ -80,7 +81,7 @@ fun ClipboardPanel(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "纯内存剪贴板（零落盘 · 敏感密钥/代理链接自动过滤）",
+                text = if (burnAfterPaste) "纯内存剪贴板（阅后即焚已开 · 粘贴即抹除）" else "纯内存剪贴板（零落盘 · 敏感凭证与链接自动过滤）",
                 color = palette.keySubText,
                 fontSize = 11.sp,
             )
@@ -118,7 +119,7 @@ fun ClipboardPanel(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .background(palette.keyBackground)
-                            .clickable { onAction(KeyboardAction.ClipboardPaste(entry.text)) }
+                            .clickable { onAction(KeyboardAction.ClipboardPaste(entry.id, entry.text)) }
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -300,7 +301,7 @@ fun TextEditPanel(
                 .weight(1f),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            EditIconTile(Icons.Rounded.ArrowBack, "左移", palette, radius, Modifier.weight(1f)) {
+            EditIconTile(Icons.AutoMirrored.Rounded.ArrowBack, "左移", palette, radius, Modifier.weight(1f)) {
                 onAction(KeyboardAction.TextEdit(EditCommand.LEFT))
             }
             Box(
@@ -319,7 +320,7 @@ fun TextEditPanel(
                     fontWeight = FontWeight.Medium,
                 )
             }
-            EditIconTile(Icons.Rounded.ArrowForward, "右移", palette, radius, Modifier.weight(1f)) {
+            EditIconTile(Icons.AutoMirrored.Rounded.ArrowForward, "右移", palette, radius, Modifier.weight(1f)) {
                 onAction(KeyboardAction.TextEdit(EditCommand.RIGHT))
             }
             EditActionTile("复制", palette, radius, Modifier.weight(1f)) {
@@ -538,10 +539,12 @@ fun OfflineHandwritingPanel(
                                 activeStrokePoints = listOf(InkPoint(start.x, start.y))
                             },
                             onDrag = { change, _ ->
-                                activeStrokePoints = activeStrokePoints + InkPoint(change.position.x, change.position.y)
+                                if (activeStrokePoints.size < 200) {
+                                    activeStrokePoints = activeStrokePoints + InkPoint(change.position.x, change.position.y)
+                                }
                             },
                             onDragEnd = {
-                                if (activeStrokePoints.size >= 2) {
+                                if (activeStrokePoints.size >= 2 && strokes.size < 40) {
                                     strokes.add(InkStroke(activeStrokePoints))
                                     onAction(KeyboardAction.HandwritingRecognize(strokes.toList()))
                                 }

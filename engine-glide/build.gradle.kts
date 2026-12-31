@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "io.silentink.ime.glide"
-    compileSdk = 35
+    compileSdk = 34
 
     defaultConfig {
         minSdk = 29

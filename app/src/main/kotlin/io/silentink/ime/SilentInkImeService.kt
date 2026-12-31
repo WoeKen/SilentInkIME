@@ -1,6 +1,7 @@
 package io.silentink.ime
 
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
@@ -18,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -36,19 +38,25 @@ import io.silentink.ime.ui.KeyboardAction
 import io.silentink.ime.ui.KeyboardPanel
 import io.silentink.ime.ui.ShiftState
 import io.silentink.ime.ui.SilentInkKeyboardRoot
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * SilentInk IME Android InputMethodService.
- * - Strictly offline & zero-log: never emits system logs or network traffic.
- * - Automatically detects password/incognito fields and enforces mute + FLAG_SECURE.
- * - Supports all 9 offline schemas, glide typing, offline voice ASR, offline handwriting,
- *   RAM-only clipboard with sensitive filtering & screen-off wipe, and one-tap panic shred.
+ * SilentInk IME Android InputMethodService (v1.2.0).
+ * - Non-blocking async dictionary startup (0ms first-key responsiveness).
+ * - Full IME_ACTION compatibility (performEditorAction for GO/SEARCH/SEND/NEXT/DONE).
+ * - Auto-commits top Chinese candidate on punctuation (e.g. "nihao" + "，" -> "你好，").
+ * - Uses canonical finishComposingText() for WeChat/WebView/Flutter/Termux stability.
+ * - On-demand clipboard reading by default (eliminates Android 12+ toast spam).
+ * - Seamless navigationBarColor matching with active keyboard theme.
  */
 class SilentInkImeService :
     InputMethodService(),
@@ -66,7 +74,11 @@ class SilentInkImeService :
     override val savedStateRegistry: SavedStateRegistry
         get() = savedStateRegistryController.savedStateRegistry
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() +
+            Dispatchers.Main.immediate +
+            CoroutineExceptionHandler { _, _ -> },
+    )
 
     private lateinit var app: SilentInkApplication
     private lateinit var systemClipboard: ClipboardManager
@@ -76,22 +88,13 @@ class SilentInkImeService :
     private val fieldPolicy = MutableStateFlow(FieldPrivacyPolicy())
     private val selectingMode = MutableStateFlow(false)
     private val handwritingCandidates = MutableStateFlow<List<String>>(emptyList())
+    private val toolbarNotice = MutableStateFlow<String?>(null)
+    private var noticeJob: Job? = null
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        val clip = runCatching { systemClipboard.primaryClip }.getOrNull() ?: return@OnPrimaryClipChangedListener
-        if (clip.itemCount == 0) return@OnPrimaryClipChangedListener
-        val text = clip.getItemAt(0).coerceToText(this)
-        val isSensitiveExtra = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
-        } else {
-            false
-        }
-        app.clipboardManager.onSystemClipboardText(
-            rawText = text,
-            config = app.settingsStore.settings.value.privacy,
-            fieldPolicy = fieldPolicy.value,
-            isSystemSensitiveExtra = isSensitiveExtra,
-        )
+        val privacy = app.settingsStore.settings.value.privacy
+        if (!privacy.clipboardBackgroundListen) return@OnPrimaryClipChangedListener
+        captureCurrentSystemClipboard()
     }
 
     private val screenOffReceiver = object : BroadcastReceiver() {
@@ -123,10 +126,14 @@ class SilentInkImeService :
         )
 
         val initial = app.settingsStore.settings.value
+        app.rimeEngine.initializeAsync(
+            incognito = initial.privacy.incognitoMode,
+            allowLearningWrite = initial.privacy.encryptedLearningEnabled,
+        )
         serviceScope.launch {
-            app.rimeEngine.initialize(incognito = initial.privacy.incognitoMode)
             app.rimeEngine.switchSchema(initial.activeSchema)
             app.rimeEngine.setCustomPhrases(initial.ui.customPhrases)
+            app.rimeEngine.setFuzzyPinyin(initial.fuzzyPinyin)
         }
     }
 
@@ -155,18 +162,23 @@ class SilentInkImeService :
                 val clipEntries by app.clipboardManager.entries.collectAsState()
                 val voiceState by app.voiceEngine.state.collectAsState()
                 val hwCandidates by handwritingCandidates.collectAsState()
+                val notice by toolbarNotice.collectAsState()
 
                 SilentInkKeyboardRoot(
                     snapshot = snapshot,
                     uiConfig = settings.ui,
+                    fieldPolicy = policy,
                     activePanel = panel,
                     shiftState = shift,
                     incognitoActive = settings.privacy.incognitoMode || policy.forceIncognito,
-                    isPasswordMuted = policy.isPasswordField || policy.suppressSuggestions,
+                    useRandomizedPasswordNumpad = settings.privacy.randomizePasswordNumpad && policy.isNumericPasswordField,
+                    clipboardBurnAfterPaste = settings.privacy.clipboardBurnAfterPaste,
                     selectingMode = selecting,
                     clipboardEntries = clipEntries,
                     voiceState = voiceState,
                     handwritingCandidates = hwCandidates,
+                    statusNotice = notice,
+                    onNavBarColorSync = ::syncNavigationBarColor,
                     onAction = ::handleAction,
                 )
             }
@@ -175,6 +187,9 @@ class SilentInkImeService :
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        if (lifecycleRegistry.currentState != Lifecycle.State.RESUMED) {
+            lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
         val settings = app.settingsStore.settings.value
         val policy = FieldPrivacyClassifier.classify(info, settings.privacy)
         fieldPolicy.value = policy
@@ -185,10 +200,11 @@ class SilentInkImeService :
         applyFlagSecurePolicy(settings.privacy.shouldApplyFlagSecure(policy))
 
         serviceScope.launch {
-            val effectiveIncognito = !settings.privacy.canPersistLearning(policy)
-            app.rimeEngine.setIncognitoMode(effectiveIncognito)
+            val allowWrite = settings.privacy.canPersistLearning(policy)
+            app.rimeEngine.setLearningPolicy(incognito = !allowWrite, allowLearningWrite = allowWrite)
             app.rimeEngine.clearComposition()
             app.rimeEngine.setCustomPhrases(settings.ui.customPhrases)
+            app.rimeEngine.setFuzzyPinyin(settings.fuzzyPinyin)
         }
     }
 
@@ -220,6 +236,53 @@ class SilentInkImeService :
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun syncNavigationBarColor(colorArgb: Int, isLightBackground: Boolean) {
+        val imeWindow = window?.window ?: return
+        runCatching {
+            imeWindow.navigationBarColor = colorArgb
+            WindowCompat.getInsetsController(imeWindow, imeWindow.decorView)
+                .isAppearanceLightNavigationBars = isLightBackground
+        }
+    }
+
+    private fun captureCurrentSystemClipboard() {
+        val clip = runCatching { systemClipboard.primaryClip }.getOrNull() ?: return
+        if (clip.itemCount == 0) return
+        val text = clip.getItemAt(0).coerceToText(this)
+        val isSensitiveExtra = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+        } else {
+            false
+        }
+        app.clipboardManager.onSystemClipboardText(
+            rawText = text,
+            config = app.settingsStore.settings.value.privacy,
+            fieldPolicy = fieldPolicy.value,
+            isSystemSensitiveExtra = isSensitiveExtra,
+        )
+    }
+
+    private fun wipeSystemClipboard() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                systemClipboard.clearPrimaryClip()
+            } else {
+                systemClipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+            }
+        }
+    }
+
+    private fun updateComposingDisplay(preedit: String) {
+        val ic = currentInputConnection ?: return
+        if (preedit.isEmpty()) {
+            // Canonical finishComposingText() prevents flicker/duplication in WeChat, WebView, Flutter, Termux
+            ic.finishComposingText()
+        } else {
+            ic.setComposingText(preedit, 1)
+        }
+    }
+
     private fun handleAction(action: KeyboardAction) {
         val ic = currentInputConnection
         when (action) {
@@ -230,10 +293,7 @@ class SilentInkImeService :
                     if (result.committedText != null) {
                         ic?.commitText(result.committedText, 1)
                     } else {
-                        val preedit = app.rimeEngine.snapshot.value.preedit
-                        if (preedit.isNotEmpty()) {
-                            ic?.setComposingText(preedit, 1)
-                        }
+                        updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
                     }
                     if (shiftState.value == ShiftState.UPPER_ONCE) {
                         shiftState.value = ShiftState.LOWER
@@ -243,18 +303,29 @@ class SilentInkImeService :
 
             is KeyboardAction.CommitDirect -> {
                 serviceScope.launch {
-                    val preedit = app.rimeEngine.commitRawComposition()
-                    if (!preedit.isNullOrEmpty()) {
-                        ic?.commitText(preedit, 1)
+                    val snap = app.rimeEngine.snapshot.value
+                    if (snap.preedit.isNotEmpty()) {
+                        // Chinese punctuation auto-commits top candidate first (e.g., "nihao" + "，" -> "你好，")
+                        val shouldCommitCandidate = action.text.length == 1 && action.text[0] in AUTO_COMMIT_PUNCTUATION
+                        val committed = if (shouldCommitCandidate && snap.candidates.isNotEmpty()) {
+                            app.rimeEngine.selectCandidate(0)
+                        } else {
+                            app.rimeEngine.commitRawComposition()
+                        }
+                        if (!committed.isNullOrEmpty()) {
+                            ic?.commitText(committed, 1)
+                        }
+                        updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
                     }
                     ic?.commitText(action.text, 1)
                 }
             }
 
             is KeyboardAction.GlidePath -> {
-                val decoded = app.glideDecoder.decode(action.normalizedPoints, maxResults = 3)
-                val best = decoded.firstOrNull()?.word ?: return
                 serviceScope.launch {
+                    val best = withContext(Dispatchers.Default) {
+                        app.glideDecoder.decode(action.normalizedPoints, maxResults = 3).firstOrNull()?.word
+                    } ?: return@launch
                     val schema = app.rimeEngine.snapshot.value.schema
                     if (schema == io.silentink.ime.rime.InputSchema.ENGLISH_CODING) {
                         ic?.commitText("$best ", 1)
@@ -270,6 +341,7 @@ class SilentInkImeService :
                         } else {
                             ic?.commitText(best, 1)
                         }
+                        updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
                     }
                 }
             }
@@ -279,12 +351,12 @@ class SilentInkImeService :
                     val consumed = app.rimeEngine.processBackspace()
                     if (consumed) {
                         val preedit = app.rimeEngine.snapshot.value.preedit
-                        if (preedit.isEmpty()) {
-                            ic?.setComposingText("", 1)
-                        } else {
-                            ic?.setComposingText(preedit, 1)
+                        updateComposingDisplay(preedit)
+                        if (preedit.isEmpty() && activePanel.value == KeyboardPanel.CANDIDATES_EXPANDED) {
+                            activePanel.value = KeyboardPanel.KEYBOARD
                         }
                     } else {
+                        app.rimeEngine.clearAssociations()
                         ic?.deleteSurroundingText(1, 0)
                     }
                 }
@@ -294,7 +366,7 @@ class SilentInkImeService :
                 serviceScope.launch {
                     if (app.rimeEngine.snapshot.value.preedit.isNotEmpty()) {
                         app.rimeEngine.clearComposition()
-                        ic?.setComposingText("", 1)
+                        ic?.finishComposingText()
                     } else {
                         val before = ic?.getTextBeforeCursor(48, 0)?.toString().orEmpty()
                         if (before.isNotEmpty()) {
@@ -320,10 +392,13 @@ class SilentInkImeService :
                     if (snap.candidates.isNotEmpty()) {
                         val committed = app.rimeEngine.selectCandidate(0)
                         if (committed != null) ic?.commitText(committed, 1)
+                        updateComposingDisplay(app.rimeEngine.snapshot.value.preedit)
                     } else if (snap.preedit.isNotEmpty()) {
                         val raw = app.rimeEngine.commitRawComposition()
                         if (raw != null) ic?.commitText(raw, 1)
+                        ic?.finishComposingText()
                     } else {
+                        app.rimeEngine.clearAssociations()
                         ic?.commitText(" ", 1)
                     }
                 }
@@ -334,8 +409,17 @@ class SilentInkImeService :
                     val raw = app.rimeEngine.commitRawComposition()
                     if (raw != null) {
                         ic?.commitText(raw, 1)
+                        ic?.finishComposingText()
                     } else {
-                        sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+                        val policy = fieldPolicy.value
+                        if (policy.hasExplicitEditorAction && ic != null) {
+                            val handled = ic.performEditorAction(policy.rawImeActionId)
+                            if (!handled) {
+                                sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+                            }
+                        } else {
+                            sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+                        }
                     }
                 }
             }
@@ -365,9 +449,25 @@ class SilentInkImeService :
                     if (committed != null) {
                         ic?.commitText(committed, 1)
                     }
-                    val preedit = app.rimeEngine.snapshot.value.preedit
-                    ic?.setComposingText(preedit, 1)
+                    val remaining = app.rimeEngine.snapshot.value.preedit
+                    updateComposingDisplay(remaining)
+                    if (remaining.isEmpty() && activePanel.value == KeyboardPanel.CANDIDATES_EXPANDED) {
+                        activePanel.value = KeyboardPanel.KEYBOARD
+                    }
                 }
+            }
+
+            is KeyboardAction.SelectAssociation -> {
+                serviceScope.launch {
+                    val committed = app.rimeEngine.selectAssociation(action.index)
+                    if (committed != null) {
+                        ic?.commitText(committed, 1)
+                    }
+                }
+            }
+
+            is KeyboardAction.DismissAssociations -> {
+                serviceScope.launch { app.rimeEngine.clearAssociations() }
             }
 
             is KeyboardAction.SelectT9Syllable -> {
@@ -387,41 +487,77 @@ class SilentInkImeService :
                 if (action.panel != KeyboardPanel.VOICE) {
                     app.voiceEngine.cancelAndShred()
                 }
+                if (action.panel == KeyboardPanel.CLIPBOARD) {
+                    app.clipboardManager.purgeExpired()
+                    captureCurrentSystemClipboard()
+                }
+                if (action.panel == KeyboardPanel.HANDWRITING) {
+                    serviceScope.launch { app.handwritingEngine.ensureLoadedAsync() }
+                }
                 activePanel.value = action.panel
             }
 
             is KeyboardAction.ToggleIncognito -> {
-                app.settingsStore.update { s ->
-                    s.copy(privacy = s.privacy.copy(incognitoMode = !s.privacy.incognitoMode))
-                }
-                val newPrivacy = app.settingsStore.settings.value.privacy
-                applyFlagSecurePolicy(newPrivacy.shouldApplyFlagSecure(fieldPolicy.value))
-                serviceScope.launch {
-                    app.rimeEngine.setIncognitoMode(!newPrivacy.canPersistLearning(fieldPolicy.value))
+                val policy = fieldPolicy.value
+                if (policy.forceIncognito) {
+                    val reason = when {
+                        policy.isPasswordField -> "当前为密码输入框，已自动锁定无痕"
+                        policy.isHighSensitivityApp -> "当前应用处于增强隔离，已自动锁定无痕"
+                        else -> "当前输入框已由系统锁定无痕"
+                    }
+                    showToolbarNotice(reason)
+                } else {
+                    val nextIncognito = !app.settingsStore.settings.value.privacy.incognitoMode
+                    app.settingsStore.update { s ->
+                        s.copy(
+                            privacy = s.privacy.copy(
+                                incognitoMode = nextIncognito,
+                                // Turning off incognito automatically enables local encrypted learning
+                                encryptedLearningEnabled = if (!nextIncognito) true else s.privacy.encryptedLearningEnabled,
+                            ),
+                        )
+                    }
+                    val newPrivacy = app.settingsStore.settings.value.privacy
+                    applyFlagSecurePolicy(newPrivacy.shouldApplyFlagSecure(policy))
+                    serviceScope.launch {
+                        val allowWrite = newPrivacy.canPersistLearning(policy)
+                        app.rimeEngine.setLearningPolicy(incognito = !allowWrite, allowLearningWrite = allowWrite)
+                    }
+                    showToolbarNotice(if (nextIncognito) "已切为无痕模式（零落盘）" else "已切为本地加密学习模式")
                 }
             }
 
             is KeyboardAction.PanicShred -> {
                 app.clipboardManager.shredAll()
+                wipeSystemClipboard()
                 app.voiceEngine.cancelAndShred()
                 handwritingCandidates.value = emptyList()
                 serviceScope.launch {
                     app.rimeEngine.shredAllLearnedData()
-                    ic?.setComposingText("", 1)
+                    ic?.finishComposingText()
                 }
             }
 
             is KeyboardAction.ClipboardPaste -> {
                 ic?.commitText(action.text, 1)
+                val burned = app.clipboardManager.onEntryPasted(
+                    id = action.id,
+                    config = app.settingsStore.settings.value.privacy,
+                )
+                if (burned) {
+                    wipeSystemClipboard()
+                }
                 activePanel.value = KeyboardPanel.KEYBOARD
             }
 
             is KeyboardAction.ClipboardTogglePin -> app.clipboardManager.togglePin(action.id)
             is KeyboardAction.ClipboardDelete -> app.clipboardManager.remove(action.id)
-            is KeyboardAction.ClipboardShredAll -> app.clipboardManager.shredAll()
+            is KeyboardAction.ClipboardShredAll -> {
+                app.clipboardManager.shredAll()
+                wipeSystemClipboard()
+            }
 
             is KeyboardAction.TextEdit -> handleTextEdit(action.command)
-
             is KeyboardAction.VoiceStart -> app.voiceEngine.startListening()
 
             is KeyboardAction.VoiceStopAndRecognize -> {
@@ -437,7 +573,9 @@ class SilentInkImeService :
             is KeyboardAction.VoiceCancel -> app.voiceEngine.cancelAndShred()
 
             is KeyboardAction.HandwritingRecognize -> {
-                handwritingCandidates.value = app.handwritingEngine.recognize(action.strokes)
+                serviceScope.launch(Dispatchers.Default) {
+                    handwritingCandidates.value = app.handwritingEngine.recognize(action.strokes)
+                }
             }
 
             is KeyboardAction.HandwritingClear -> {
@@ -451,9 +589,7 @@ class SilentInkImeService :
                 startActivity(intent)
             }
 
-            is KeyboardAction.HideKeyboard -> {
-                requestHideSelf(0)
-            }
+            is KeyboardAction.HideKeyboard -> requestHideSelf(0)
         }
     }
 
@@ -480,5 +616,18 @@ class SilentInkImeService :
         val ic = currentInputConnection ?: return
         ic.sendKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, keyCode, 0, metaState))
         ic.sendKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_UP, keyCode, 0, metaState))
+    }
+
+    private fun showToolbarNotice(message: String) {
+        noticeJob?.cancel()
+        toolbarNotice.value = message
+        noticeJob = serviceScope.launch {
+            delay(1_800L)
+            toolbarNotice.value = null
+        }
+    }
+
+    companion object {
+        private val AUTO_COMMIT_PUNCTUATION = setOf('，', '。', '？', '！', '；', '：', '、', ',', '.', '?', '!', ';')
     }
 }

@@ -1,0 +1,762 @@
+package io.silentink.ime
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import io.silentink.ime.handwriting.HandwritingModelStatus
+import io.silentink.ime.rime.DictionaryInventory
+import io.silentink.ime.voice.VoiceModelStatus
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.silentink.ime.privacy.PrivacyAuditReport
+import io.silentink.ime.privacy.PrivacyConfig
+import io.silentink.ime.rime.FuzzyPinyinConfig
+import io.silentink.ime.rime.InputSchema
+import io.silentink.ime.ui.KeyboardDisplayMode
+import io.silentink.ime.ui.KeyboardUiConfig
+import io.silentink.ime.ui.ThemePreset
+
+@Composable
+internal fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
+    )
+}
+
+@Composable
+internal fun GroupedSurface(content: @Composable () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column { content() }
+    }
+}
+
+@Composable
+internal fun CleanSwitchRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+            if (subtitle != null) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+internal fun PrivacyAuditSubScreen(
+    auditReport: PrivacyAuditReport,
+    onPanicShred: () -> Unit,
+) {
+    // 3 sleek stat tiles
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        AuditStatTile(
+            label = "网络权限",
+            value = if (auditReport.zeroNetworkVerified) "0 项" else "异常",
+            ok = auditReport.zeroNetworkVerified,
+            modifier = Modifier.weight(1f),
+        )
+        AuditStatTile(
+            label = "系统云备份",
+            value = if (auditReport.cloudBackupDisabledVerified) "已禁用" else "开启",
+            ok = auditReport.cloudBackupDisabledVerified,
+            modifier = Modifier.weight(1f),
+        )
+        AuditStatTile(
+            label = "加密保险库",
+            value = "${auditReport.encryptedVaultBytes} B",
+            ok = true,
+            modifier = Modifier.weight(1f),
+        )
+    }
+
+    SectionLabel("实时核验明细")
+    GroupedSurface {
+        AuditDetailRow("零联网强校验", if (auditReport.zeroNetworkVerified) "通过" else "未通过")
+        CleanInsetDivider()
+        AuditDetailRow("零日志策略", "Release R8 已剥离日志")
+        CleanInsetDivider()
+        AuditDetailRow("内存剪贴板条目", "${auditReport.clipboardRamCount} 条")
+        CleanInsetDivider()
+        AuditDetailRow("当前工作模式", if (auditReport.incognitoModeActive) "严格无痕零落盘" else "本地 AES-256 加密学习")
+    }
+
+    SectionLabel("APK 实际声明权限")
+    GroupedSurface {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (auditReport.declaredPermissions.isEmpty()) {
+                Text("无声明权限", style = MaterialTheme.typography.bodySmall)
+            } else {
+                auditReport.declaredPermissions.forEach { perm ->
+                    Text(
+                        text = perm.substringAfterLast('.'),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+
+    Button(
+        onClick = onPanicShred,
+        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(50.dp),
+    ) {
+        Icon(Icons.Rounded.DeleteForever, contentDescription = null)
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("立即粉碎所有剪贴板与临时缓存")
+    }
+}
+
+@Composable
+private fun AuditStatTile(
+    label: String,
+    value: String,
+    ok: Boolean,
+    modifier: Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = if (ok) MaterialTheme.colorScheme.surfaceContainerLow else MaterialTheme.colorScheme.errorContainer,
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 14.dp, horizontal = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuditDetailRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+internal fun InputSchemesSubScreen(
+    settings: AppSettings,
+    onSelectSchema: (InputSchema) -> Unit,
+    onUpdateFuzzy: ((FuzzyPinyinConfig) -> FuzzyPinyinConfig) -> Unit,
+) {
+    SectionLabel("离线输入方案（零审查词库）")
+    GroupedSurface {
+        InputSchema.entries.forEachIndexed { idx, schema ->
+            val selected = settings.activeSchema == schema
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onSelectSchema(schema) }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = schema.displayName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = schema.description,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "已选",
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+            if (idx < InputSchema.entries.lastIndex) CleanInsetDivider()
+        }
+    }
+
+    SectionLabel("拼音模糊音")
+    GroupedSurface {
+        CleanSwitchRow("启用模糊音容错", "本地离线生效", settings.fuzzyPinyin.enabled) { v ->
+            onUpdateFuzzy { it.copy(enabled = v) }
+        }
+        if (settings.fuzzyPinyin.enabled) {
+            CleanInsetDivider()
+            CleanSwitchRow("zh / z · ch / c · sh / s", "平翘舌模糊", settings.fuzzyPinyin.zhZ) { v ->
+                onUpdateFuzzy { it.copy(zhZ = v, chC = v, shS = v) }
+            }
+            CleanInsetDivider()
+            CleanSwitchRow("an / ang · en / eng · in / ing", "前后鼻音模糊", settings.fuzzyPinyin.anAng) { v ->
+                onUpdateFuzzy { it.copy(anAng = v, enEng = v, inIng = v) }
+            }
+            CleanInsetDivider()
+            CleanSwitchRow("n / l 鼻边音", null, settings.fuzzyPinyin.nL) { v ->
+                onUpdateFuzzy { it.copy(nL = v) }
+            }
+            CleanInsetDivider()
+            CleanSwitchRow("f / h 声母", null, settings.fuzzyPinyin.fH) { v ->
+                onUpdateFuzzy { it.copy(fH = v) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AppearanceSubScreen(
+    settings: AppSettings,
+    onUpdateUi: ((KeyboardUiConfig) -> KeyboardUiConfig) -> Unit,
+) {
+    // Visual horizontal miniature keyboard theme cards
+    SectionLabel("配色主题")
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        ThemePreset.entries.forEach { preset ->
+            ThemeSwatchCard(
+                preset = preset,
+                selected = settings.ui.themePreset == preset,
+                onClick = { onUpdateUi { it.copy(themePreset = preset) } },
+            )
+        }
+    }
+
+    // Compact 5-option mode selector
+    SectionLabel("键盘形态")
+    GroupedSurface {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            KeyboardDisplayMode.entries.forEach { mode ->
+                val selected = settings.ui.displayMode == mode
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        )
+                        .clickable { onUpdateUi { it.copy(displayMode = mode) } }
+                        .padding(vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = mode.displayName.replace("键盘", "").replace("单手", ""),
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+    }
+
+    SectionLabel("尺寸与交互手感")
+    GroupedSurface {
+        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("键盘高度", style = MaterialTheme.typography.bodyMedium)
+                Text("${settings.ui.keyboardHeightDp} dp", color = MaterialTheme.colorScheme.primary)
+            }
+            Slider(
+                value = settings.ui.keyboardHeightDp.toFloat(),
+                onValueChange = { v -> onUpdateUi { it.copy(keyboardHeightDp = v.toInt()) } },
+                valueRange = 216f..316f,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("按键圆角", style = MaterialTheme.typography.bodyMedium)
+                Text("${settings.ui.keyCornerRadiusDp} dp", color = MaterialTheme.colorScheme.primary)
+            }
+            Slider(
+                value = settings.ui.keyCornerRadiusDp.toFloat(),
+                onValueChange = { v -> onUpdateUi { it.copy(keyCornerRadiusDp = v.toInt()) } },
+                valueRange = 2f..16f,
+            )
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("显示按键描边", "关闭为柔和无边框现代质感", settings.ui.showKeyBorders) { v ->
+            onUpdateUi { it.copy(showKeyBorders = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("顶部独立数字行", null, settings.ui.showNumberRow) { v ->
+            onUpdateUi { it.copy(showNumberRow = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("26 键滑行输入", null, settings.ui.glideTypingEnabled) { v ->
+            onUpdateUi { it.copy(glideTypingEnabled = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("按键上滑与长按符号", null, settings.ui.flickUpSymbolsEnabled) { v ->
+            onUpdateUi { it.copy(flickUpSymbolsEnabled = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("分层触觉振动", null, settings.ui.hapticFeedbackEnabled) { v ->
+            onUpdateUi { it.copy(hapticFeedbackEnabled = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("按键提示音", null, settings.ui.keyClickSoundEnabled) { v ->
+            onUpdateUi { it.copy(keyClickSoundEnabled = v) }
+        }
+    }
+}
+
+@Composable
+private fun ThemeSwatchCard(
+    preset: ThemePreset,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val (bg, key, accent, shortTitle) = when (preset) {
+        ThemePreset.MATERIAL_YOU -> Quad(Color(0xFF1F232B), Color(0xFF343B48), Color(0xFF7CA7F9), "动态取色")
+        ThemePreset.OLED_PURE_BLACK -> Quad(Color(0xFF000000), Color(0xFF18181B), Color(0xFF2DD4BF), "OLED 纯黑")
+        ThemePreset.INK_SLATE -> Quad(Color(0xFF141920), Color(0xFF25303D), Color(0xFF34D399), "静墨青灰")
+        ThemePreset.CLASSIC_DARK -> Quad(Color(0xFF1B1C1F), Color(0xFF32353C), Color(0xFF60A5FA), "经典暗墨")
+        ThemePreset.CLASSIC_LIGHT -> Quad(Color(0xFFE7ECF2), Color(0xFFFFFFFF), Color(0xFF2563EB), "经典素白")
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .width(106.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .border(
+                width = if (selected) 2.dp else 0.8.dp,
+                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(16.dp),
+            )
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+    ) {
+        // Miniature keyboard visual preview
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(bg)
+                .padding(5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            repeat(2) {
+                Row(modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    repeat(5) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(12.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(key),
+                        )
+                    }
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Box(modifier = Modifier.weight(1f).height(12.dp).clip(RoundedCornerShape(3.dp)).background(key))
+                Box(modifier = Modifier.weight(2.6f).height(12.dp).clip(RoundedCornerShape(3.dp)).background(key))
+                Box(modifier = Modifier.weight(1.4f).height(12.dp).clip(RoundedCornerShape(3.dp)).background(accent))
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = shortTitle,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+@Composable
+internal fun PrivacySettingsSubScreen(
+    settings: AppSettings,
+    onUpdatePrivacy: ((PrivacyConfig) -> PrivacyConfig) -> Unit,
+    onPanicShred: () -> Unit,
+) {
+    var customPkg by remember { mutableStateOf("") }
+
+    SectionLabel("核心隐私模式")
+    GroupedSurface {
+        CleanSwitchRow("默认全局无痕模式", "不向磁盘写入任何打字记录与词频", settings.privacy.incognitoMode) { v ->
+            onUpdatePrivacy { it.copy(incognitoMode = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("分应用增强隔离", "切入浏览器、即时通讯及密码工具时自动锁无痕与防截屏", settings.privacy.perAppIsolationEnabled) { v ->
+            onUpdatePrivacy { it.copy(perAppIsolationEnabled = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("防肩窥随机数字密码键盘", "PIN / 数字密码框每次自动打乱 0-9 顺序", settings.privacy.randomizePasswordNumpad) { v ->
+            onUpdatePrivacy { it.copy(randomizePasswordNumpad = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("无痕/隔离联动防截屏", "通过 FLAG_SECURE 阻止录屏与截屏", settings.privacy.flagSecureInIncognito) { v ->
+            onUpdatePrivacy { it.copy(flagSecureInIncognito = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("全局常驻防截屏保护", null, settings.privacy.flagSecureAlways) { v ->
+            onUpdatePrivacy { it.copy(flagSecureAlways = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("允许本地加密词频学习", "关闭无痕时生效，以 AES-256 加密存本机", settings.privacy.encryptedLearningEnabled) { v ->
+            onUpdatePrivacy { it.copy(encryptedLearningEnabled = v) }
+        }
+    }
+
+    SectionLabel("剪贴板安全")
+    GroupedSurface {
+        CleanSwitchRow("剪贴板敏感信息过滤", "自动拦截验证码、私钥、令牌与敏感链接", settings.privacy.clipboardFilterSensitive) { v ->
+            onUpdatePrivacy { it.copy(clipboardFilterSensitive = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("剪贴板阅后即焚", "粘贴后立即抹除记录并清空系统剪贴板", settings.privacy.clipboardBurnAfterPaste) { v ->
+            onUpdatePrivacy { it.copy(clipboardBurnAfterPaste = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("熄屏自动清空剪贴板", null, settings.privacy.clipboardWipeOnScreenOff) { v ->
+            onUpdatePrivacy { it.copy(clipboardWipeOnScreenOff = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("后台自动监听剪贴板", "默认关闭，避免 Android 12+ 系统提示弹窗", settings.privacy.clipboardBackgroundListen) { v ->
+            onUpdatePrivacy { it.copy(clipboardBackgroundListen = v) }
+        }
+    }
+
+    SectionLabel("追加自定义隔离包名")
+    GroupedSurface {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "已内置 ${PrivacyConfig.BUILTIN_ISOLATED_APP_HASHES.size} 项哈希匹配规则，可继续追加自定义包名。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = customPkg,
+                    onValueChange = { customPkg = it },
+                    placeholder = { Text("com.example.app") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalButton(
+                    onClick = {
+                        val pkg = customPkg.trim()
+                        if (pkg.isNotEmpty()) {
+                            onUpdatePrivacy { it.copy(customIsolatedApps = it.customIsolatedApps + pkg) }
+                            customPkg = ""
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                ) { Text("添加") }
+            }
+            settings.privacy.customIsolatedApps.forEach { pkg ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(pkg, style = MaterialTheme.typography.bodySmall)
+                    IconButton(
+                        onClick = { onUpdatePrivacy { it.copy(customIsolatedApps = it.customIsolatedApps - pkg) } },
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(Icons.Rounded.Close, contentDescription = "移除", modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    OutlinedButton(
+        onClick = onPanicShred,
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp),
+    ) {
+        Icon(Icons.Rounded.DeleteForever, contentDescription = null)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text("粉碎所有剪贴板与学习缓存")
+    }
+}
+
+@Composable
+internal fun DictAndBackupSubScreen(
+    app: SilentInkApplication,
+    settings: AppSettings,
+    loadedWordCount: Int,
+    backupPassphrase: String,
+    onBackupPassphraseChange: (String) -> Unit,
+    onImportDict: () -> Unit,
+    onHotRedeploy: () -> Unit,
+    onAddPhrase: (String, String) -> Unit,
+    onRemovePhrase: (String) -> Unit,
+    onExportSibak: () -> Unit,
+    onImportSibak: () -> Unit,
+) {
+    var inventory by remember { mutableStateOf(DictionaryInventory(0, emptyList(), false, 0L)) }
+    LaunchedEffect(loadedWordCount) {
+        inventory = withContext(Dispatchers.IO) { app.rimeEngine.getAssetManager().inspectInventory() }
+    }
+    var phraseCode by remember { mutableStateOf("") }
+    var phraseValue by remember { mutableStateOf("") }
+
+    SectionLabel("离线词库管理")
+    GroupedSurface {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "已载入 $loadedWordCount 条词条 · 本地词库 ${inventory.totalDictBytes / 1024} KB · 自定义导入 ${inventory.customImportedFiles.size} 个",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(onClick = onImportDict, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("导入本地词库")
+                }
+                OutlinedButton(onClick = onHotRedeploy, shape = RoundedCornerShape(14.dp)) {
+                    Text("重建索引")
+                }
+            }
+        }
+    }
+
+    SectionLabel("自定义短语（本地加密存储）")
+    GroupedSurface {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            settings.ui.customPhrases.forEach { (code, values) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "$code  →  ${values.joinToString(" / ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { onRemovePhrase(code) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "删除", modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = phraseCode,
+                    onValueChange = { phraseCode = it },
+                    placeholder = { Text("缩写") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = phraseValue,
+                    onValueChange = { phraseValue = it },
+                    placeholder = { Text("上屏内容") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.weight(2f),
+                )
+            }
+            FilledTonalButton(
+                onClick = {
+                    if (phraseCode.isNotBlank() && phraseValue.isNotBlank()) {
+                        onAddPhrase(phraseCode.trim(), phraseValue.trim())
+                        phraseCode = ""
+                        phraseValue = ""
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("添加短语") }
+        }
+    }
+
+    SectionLabel("离线加密换机备份 (.sibak)")
+    GroupedSurface {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "采用 PBKDF2-SHA256 + AES-256-GCM 加密导出，换机零云端迁移。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = backupPassphrase,
+                onValueChange = onBackupPassphraseChange,
+                placeholder = { Text("输入 6 位以上口令") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FilledTonalButton(onClick = onExportSibak, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
+                    Text("导出 .sibak")
+                }
+                OutlinedButton(onClick = onImportSibak, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f)) {
+                    Text("离线恢复")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OfflineEnginesSubScreen(
+    app: SilentInkApplication,
+    loadedWordCount: Int,
+    onRequestMic: () -> Unit,
+) {
+    var voiceStatus by remember { mutableStateOf(VoiceModelStatus(false, false, "检查中…", 0L)) }
+    var hwStatus by remember { mutableStateOf(HandwritingModelStatus(false, 0)) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            voiceStatus = app.voiceEngine.inspectModelStatus()
+            hwStatus = app.handwritingEngine.inspectModelStatus()
+        }
+    }
+
+    SectionLabel("端侧 AI 与离线词库状态")
+    GroupedSurface {
+        AuditDetailRow("离线词库索引", "已载入 $loadedWordCount 词条")
+        CleanInsetDivider()
+        AuditDetailRow(
+            "离线语音 (SenseVoice)",
+            if (voiceStatus.isModelBundled && voiceStatus.isSherpaRuntimePresent) {
+                "就绪 · 零拷贝 (${voiceStatus.modelSizeBytes / (1024 * 1024)} MB)"
+            } else {
+                "未内置"
+            },
+        )
+        CleanInsetDivider()
+        AuditDetailRow(
+            "离线手写笔顺库",
+            if (hwStatus.isFullModelBundled) "就绪 · ${hwStatus.characterCount} 映射" else "基础库",
+        )
+        CleanInsetDivider()
+        AuditDetailRow("本机麦克风权限", if (app.voiceEngine.hasRecordPermission()) "已授权" else "未授权")
+    }
+
+    if (!app.voiceEngine.hasRecordPermission()) {
+        FilledTonalButton(
+            onClick = onRequestMic,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+        ) {
+            Text("授予麦克风权限（仅用于本机离线语音转写）")
+        }
+    }
+}

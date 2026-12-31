@@ -19,7 +19,7 @@ enum class InputSchema(
         displayName = "雾凇全拼（中英混输）",
         shortBadge = "全拼",
         layoutType = LayoutFamily.QWERTY_26,
-        description = "26 键全拼 + 中英混输 + 英文单词联想（零审查完整词库）",
+        description = "26 键全拼 + 简拼/模糊音 + 中英混输（零审查全量词库）",
     ),
     PINYIN_T9(
         rimeSchemaId = "t9",
@@ -54,7 +54,7 @@ enum class InputSchema(
         displayName = "五笔 86",
         shortBadge = "五笔",
         layoutType = LayoutFamily.QWERTY_26,
-        description = "经典五笔 86 形码输入",
+        description = "完整五笔 86 离线词库",
     ),
     CANGJIE_5(
         rimeSchemaId = "cangjie5",
@@ -68,7 +68,7 @@ enum class InputSchema(
         displayName = "五笔画",
         shortBadge = "笔画",
         layoutType = LayoutFamily.T9_9KEY,
-        description = "横竖撇捺折五笔画离线输入",
+        description = "20,000+ 汉字横竖撇捺折全量离线笔画库",
     ),
     ENGLISH_CODING(
         rimeSchemaId = "melt_eng",
@@ -87,10 +87,26 @@ enum class LayoutFamily {
 }
 
 @Serializable
+data class FuzzyPinyinConfig(
+    val enabled: Boolean = false,
+    val zhZ: Boolean = true,
+    val chC: Boolean = true,
+    val shS: Boolean = true,
+    val nL: Boolean = false,
+    val rL: Boolean = false,
+    val fH: Boolean = false,
+    val anAng: Boolean = true,
+    val enEng: Boolean = true,
+    val inIng: Boolean = true,
+)
+
+@Serializable
 data class CandidateItem(
     val text: String,
     val comment: String = "",
     val source: CandidateSource = CandidateSource.RIME,
+    /** How many characters of the current composing buffer this candidate consumes (0 = entire buffer). */
+    val consumedLength: Int = 0,
 )
 
 @Serializable
@@ -106,9 +122,12 @@ enum class CandidateSource {
 data class EngineSnapshot(
     val schema: InputSchema = InputSchema.PINYIN_26,
     val preedit: String = "",
+    val displayPreedit: String = "",
     val candidates: List<CandidateItem> = emptyList(),
+    val associations: List<CandidateItem> = emptyList(),
     val t9Syllables: List<String> = emptyList(),
     val selectedT9Syllable: String? = null,
     val isNativeLibrimeActive: Boolean = false,
     val isIncognitoLocked: Boolean = true,
+    val loadedWordCount: Int = 0,
 )

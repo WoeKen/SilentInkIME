@@ -12,12 +12,15 @@ captures/
 *.aab
 *.jks
 *.keystore
+keystore/
+keystore.properties
 
 # Downloaded All-in-One offline binary models & large dictionaries (fetched by scripts/fetch_offline_assets.py)
 app/src/main/assets/rime/
 app/src/main/assets/models/voice/
 app/src/main/assets/models/handwriting/
 engine-rime/src/main/jniLibs/
+app/libs/*.aar
 engine-voice/libs/*.aar
 engine-voice/src/main/jniLibs/
 engine-handwriting/src/main/jniLibs/

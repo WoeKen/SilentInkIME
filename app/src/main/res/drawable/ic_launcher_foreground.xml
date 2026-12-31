@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Minimalist SilentInk ("静墨") Shield + Nib / Keycap emblem -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle keycap / seal frame -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#4ADEB8"
+        android:strokeWidth="3.5"
+        android:strokeLineJoin="round"
+        android:pathData="M34,26 L74,26 Q82,26 82,34 L82,66 Q82,78 54,84 Q26,78 26,66 L26,34 Q26,26 34,26 Z" />
+    <!-- Minimal ink-drop / calligraphy nib motif -->
+    <path
+        android:fillColor="#4ADEB8"
+        android:pathData="M54,36 L65,55 Q65,64 54,67 Q43,64 43,55 Z" />
+    <!-- Center nib slit -->
+    <path
+        android:fillColor="#11181F"
+        android:pathData="M52.5,48 L55.5,48 L55.5,67 L52.5,67 Z" />
+    <path
+        android:fillColor="#11181F"
+        android:pathData="M54,49m-3,0a3,3 0 1,0 6,0a3,3 0 1,0 -6,0" />
+</vector>

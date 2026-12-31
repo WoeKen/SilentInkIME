@@ -1,19 +1,23 @@
-name: Build SilentInk All-in-One Offline APK
+name: Build & Release SilentInk All-in-One Offline APK
 
 on:
   push:
     branches: [ main, master ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
     inputs:
       bundle_voice_model:
-        description: "Bundle full ~150MB SenseVoice offline voice ASR model into All-in-One APK"
+        description: "Bundle full SenseVoice offline voice ASR model into All-in-One APK"
         type: boolean
         default: true
 
+permissions:
+  contents: write
+
 jobs:
-  build-and-audit:
+  build-and-release:
     runs-on: ubuntu-latest
     timeout-minutes: 45
 
@@ -30,17 +34,34 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK & NDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: "platforms;android-35 build-tools;35.0.0 ndk;27.0.12077973 cmake;3.22.1"
+          packages: "platforms;android-34 build-tools;34.0.0 build-tools;35.0.0"
 
-      - name: Set up Gradle
+      - name: Set up Gradle 8.4
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.11.1"
+          gradle-version: "8.4"
 
-      - name: Fetch All-in-One Offline Dictionaries & AI Models
+      - name: Restore Release Signing Keystore from Encrypted Secrets
+        if: ${{ secrets.SILENTINK_KEYSTORE_B64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.SILENTINK_KEYSTORE_B64 }}
+          STORE_PASS: ${{ secrets.SILENTINK_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.SILENTINK_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.SILENTINK_KEY_PASS }}
+        run: |
+          mkdir -p keystore
+          printf '%s' "$KEYSTORE_B64" | base64 -d > keystore/silentink-release.jks
+          cat > keystore.properties <<EOF
+          storeFile=../keystore/silentink-release.jks
+          storePassword=${STORE_PASS}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASS}
+          EOF
+
+      - name: Fetch All-in-One Offline Dictionaries, Shape Tables & Voice Model
         run: |
           if [ "${{ github.event.inputs.bundle_voice_model }}" = "false" ]; then
             python3 scripts/fetch_offline_assets.py --skip-voice
@@ -48,21 +69,57 @@ jobs:
             python3 scripts/fetch_offline_assets.py
           fi
 
-      - name: Run Unit Tests (Privacy, Rime Fallback, Glide, Handwriting)
-        run: gradle testDebugUnitTest --no-daemon
+      - name: Run All Unit Tests & Android Lint
+        run: gradle testDebugUnitTest :app:lintRelease --no-daemon
 
-      - name: Build All-in-One arm64-v8a Release APK
+      - name: Build Signed All-in-One arm64-v8a Release APK
         run: gradle :app:assembleRelease --no-daemon
 
-      - name: Hard Security Audit on Compiled APK (aapt2 Zero-Network Verification)
+      - name: Hard Security Audit on Compiled APK (aapt2 Zero-Network Gate)
         run: |
-          APK_PATH="app/build/outputs/apk/release/app-release.apk"
-          python3 scripts/audit_apk.py --apk "$APK_PATH"
-          ls -lh "$APK_PATH"
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          python3 scripts/audit_apk.py --apk "$APK_SRC"
 
-      - name: Upload Verified SilentInk All-in-One APK
+          VERSION_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts || echo "latest")
+          CLEAN_VER="${VERSION_NAME%-all-in-one}"
+          OUT_APK="SilentInk-IME-v${CLEAN_VER}-arm64-all-in-one.apk"
+          cp "$APK_SRC" "$OUT_APK"
+          sha256sum "$OUT_APK" > SHA256SUMS.txt
+          ls -lh "$OUT_APK"
+          cat SHA256SUMS.txt
+          echo "OUT_APK=$OUT_APK" >> "$GITHUB_ENV"
+
+      - name: Upload Build Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SilentInk-IME-arm64-v8a-AllInOne-APK
-          path: app/build/outputs/apk/release/app-release.apk
+          name: SilentInk-IME-arm64-AllInOne-APK
+          path: |
+            ${{ env.OUT_APK }}
+            SHA256SUMS.txt
           retention-days: 30
+
+      - name: Publish Formal GitHub Release (on v* tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          gh release create "$TAG" "$OUT_APK" SHA256SUMS.txt \
+            --title "SilentInk IME $TAG (All-in-One Offline)" \
+            --notes "Zero-network, zero-log, zero-censorship All-in-One Android IME (arm64-v8a). Verified via aapt2 zero-network gate." \
+            --latest || \
+          gh release upload "$TAG" "$OUT_APK" SHA256SUMS.txt --clobber
+
+      - name: Update Rolling Nightly Release (on push to main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release upload nightly "$OUT_APK" SHA256SUMS.txt --clobber
+          else
+            gh release create nightly "$OUT_APK" SHA256SUMS.txt \
+              --prerelease \
+              --title "SilentInk IME Nightly (Auto-Built All-in-One)" \
+              --notes "Latest automated build from main branch. Zero-network & zero-log verified."
+          fi

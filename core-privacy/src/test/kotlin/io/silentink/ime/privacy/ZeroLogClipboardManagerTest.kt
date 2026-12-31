@@ -11,7 +11,7 @@ class ZeroLogClipboardManagerTest {
     fun filtersSensitiveOtpKeysAndProxyLinks() {
         assertEquals(SensitiveReason.OTP_CODE, ZeroLogClipboardManager.detectSensitiveContent("482910"))
         assertEquals(
-            SensitiveReason.PROXY_OR_VPN_LINK,
+            SensitiveReason.SENSITIVE_URI,
             ZeroLogClipboardManager.detectSensitiveContent("vless://uuid@example.com:443?security=reality#node"),
         )
         assertEquals(

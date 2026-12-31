@@ -13,6 +13,8 @@ enum class KeyboardPanel {
     VOICE,
     HANDWRITING,
     SCHEMA_PICKER,
+    MORE_TOOLS,
+    CANDIDATES_EXPANDED,
 }
 
 enum class ShiftState {
@@ -47,13 +49,15 @@ sealed interface KeyboardAction {
     data object ToggleShift : KeyboardAction
     data class MoveCursor(val delta: Int) : KeyboardAction
     data class SelectCandidate(val index: Int) : KeyboardAction
+    data class SelectAssociation(val index: Int) : KeyboardAction
+    data object DismissAssociations : KeyboardAction
     data class SelectT9Syllable(val syllable: String) : KeyboardAction
     data class SwitchSchema(val schema: InputSchema) : KeyboardAction
     data class SwitchDisplayMode(val mode: KeyboardDisplayMode) : KeyboardAction
     data class OpenPanel(val panel: KeyboardPanel) : KeyboardAction
     data object ToggleIncognito : KeyboardAction
     data object PanicShred : KeyboardAction
-    data class ClipboardPaste(val text: String) : KeyboardAction
+    data class ClipboardPaste(val id: String, val text: String) : KeyboardAction
     data class ClipboardTogglePin(val id: String) : KeyboardAction
     data class ClipboardDelete(val id: String) : KeyboardAction
     data object ClipboardShredAll : KeyboardAction

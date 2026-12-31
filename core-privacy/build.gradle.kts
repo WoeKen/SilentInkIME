@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "io.silentink.ime.privacy"
-    compileSdk = 35
+    compileSdk = 34
 
     defaultConfig {
         minSdk = 29

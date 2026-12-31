@@ -16,16 +16,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
-import androidx.compose.material.icons.rounded.DeleteForever
-import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.EmojiEmotions
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -39,12 +38,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.silentink.ime.rime.EngineSnapshot
 
+/**
+ * Minimalist 6-control toolbar + spaced-syllable candidate strip + offline next-word association bar (v1.4.0).
+ */
 @Composable
 fun KeyboardToolbarAndCandidates(
     snapshot: EngineSnapshot,
     activePanel: KeyboardPanel,
     incognitoActive: Boolean,
     isPasswordMuted: Boolean,
+    isHighSensitivityApp: Boolean,
+    statusNotice: String?,
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
@@ -53,205 +57,275 @@ fun KeyboardToolbarAndCandidates(
             .fillMaxWidth()
             .background(palette.toolbarBackground),
     ) {
-        if (snapshot.preedit.isNotEmpty() && !isPasswordMuted) {
-            // Preedit composition strip
-            Row(
+        if (incognitoActive || isHighSensitivityApp) {
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .height(1.5.dp)
+                    .background(palette.incognitoBadgeFg.copy(alpha = 0.5f)),
+            )
+        }
+
+        if (statusNotice != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.incognitoBadgeBg)
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = snapshot.preedit,
-                    color = palette.accentKeyBackground,
-                    fontSize = 12.sp,
+                    text = statusNotice,
+                    color = palette.incognitoBadgeFg,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.weight(1f))
-                if (incognitoActive) {
+            }
+        }
+
+        when {
+            snapshot.preedit.isNotEmpty() && !isPasswordMuted -> {
+                // Spaced syllable preedit strip
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(
-                        text = "无痕零落盘",
-                        color = palette.incognitoBadgeFg,
+                        text = snapshot.displayPreedit.ifEmpty { snapshot.preedit },
+                        color = palette.accentKeyBackground,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = when {
+                            isHighSensitivityApp -> "增强隔离"
+                            incognitoActive -> "无痕"
+                            else -> "加密学习"
+                        },
+                        color = palette.incognitoBadgeFg.copy(alpha = 0.85f),
                         fontSize = 10.sp,
                     )
                 }
-            }
-            // Candidate bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp)
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                snapshot.candidates.forEachIndexed { idx, candidate ->
+                // Candidate bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (idx == 0) palette.keyBackground else palette.toolbarBackground)
-                            .clickable { onAction(KeyboardAction.SelectCandidate(idx)) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = candidate.text,
-                            color = if (idx == 0) palette.accentKeyBackground else palette.keyText,
-                            fontSize = 16.sp,
-                            fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
-                        )
-                        if (candidate.comment.isNotEmpty()) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = candidate.comment,
-                                color = palette.keySubText,
-                                fontSize = 10.sp,
+                        snapshot.candidates.forEachIndexed { idx, candidate ->
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (idx == 0) palette.keyBackground else palette.toolbarBackground)
+                                    .clickable { onAction(KeyboardAction.SelectCandidate(idx)) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = candidate.text,
+                                    color = if (idx == 0) palette.accentKeyBackground else palette.keyText,
+                                    fontSize = 16.sp,
+                                    fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                )
+                                if (candidate.comment.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = candidate.comment,
+                                        color = palette.keySubText.copy(alpha = 0.72f),
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (snapshot.candidates.size > 4) {
+                        val expanded = activePanel == KeyboardPanel.CANDIDATES_EXPANDED
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.actionKeyBackground)
+                                .clickable {
+                                    val next = if (expanded) KeyboardPanel.KEYBOARD else KeyboardPanel.CANDIDATES_EXPANDED
+                                    onAction(KeyboardAction.OpenPanel(next))
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = "展开候选",
+                                tint = palette.keyText,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
                     }
                 }
             }
-        } else {
-            // Main modern privacy & utility toolbar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                // Live Privacy / Incognito status pill
+
+            snapshot.associations.isNotEmpty() && !isPasswordMuted && activePanel == KeyboardPanel.KEYBOARD -> {
+                // Offline next-word association strip (one-tap sentence chaining)
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.incognitoBadgeBg)
-                        .clickable { onAction(KeyboardAction.ToggleIncognito) }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Security,
-                        contentDescription = "隐私状态",
-                        tint = palette.incognitoBadgeFg,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = when {
-                            isPasswordMuted -> "密码静音"
-                            incognitoActive -> "无痕"
-                            else -> "加密学习"
-                        },
-                        color = palette.incognitoBadgeFg,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-
-                // Schema picker pill
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(
-                            if (activePanel == KeyboardPanel.SCHEMA_PICKER) palette.accentKeyBackground
-                            else palette.actionKeyBackground,
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.actionKeyBackground)
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = "联想",
+                            color = palette.keySubText,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
                         )
-                        .clickable {
-                            val next = if (activePanel == KeyboardPanel.SCHEMA_PICKER) KeyboardPanel.KEYBOARD
-                            else KeyboardPanel.SCHEMA_PICKER
-                            onAction(KeyboardAction.OpenPanel(next))
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        snapshot.associations.forEachIndexed { idx, item ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(palette.keyBackground)
+                                    .clickable { onAction(KeyboardAction.SelectAssociation(idx)) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = item.text,
+                                    color = palette.keyText,
+                                    fontSize = 15.sp,
+                                )
+                            }
                         }
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                ) {
-                    Text(
-                        text = snapshot.schema.shortBadge,
-                        color = if (activePanel == KeyboardPanel.SCHEMA_PICKER) palette.accentKeyText else palette.keyText,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onAction(KeyboardAction.DismissAssociations) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭联想返回工具栏",
+                            tint = palette.keySubText,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
+            }
 
-                ToolbarIconButton(
-                    icon = Icons.Rounded.ContentPaste,
-                    description = "剪贴板",
-                    active = activePanel == KeyboardPanel.CLIPBOARD,
-                    palette = palette,
-                ) {
-                    onAction(KeyboardAction.OpenPanel(togglePanel(activePanel, KeyboardPanel.CLIPBOARD)))
-                }
-
-                ToolbarIconButton(
-                    icon = Icons.Rounded.EmojiEmotions,
-                    description = "表情",
-                    active = activePanel == KeyboardPanel.EMOJI,
-                    palette = palette,
-                ) {
-                    onAction(KeyboardAction.OpenPanel(togglePanel(activePanel, KeyboardPanel.EMOJI)))
-                }
-
-                ToolbarIconButton(
-                    icon = Icons.Rounded.OpenWith,
-                    description = "编辑",
-                    active = activePanel == KeyboardPanel.TEXT_EDIT,
-                    palette = palette,
-                ) {
-                    onAction(KeyboardAction.OpenPanel(togglePanel(activePanel, KeyboardPanel.TEXT_EDIT)))
-                }
-
-                ToolbarIconButton(
-                    icon = Icons.Rounded.Mic,
-                    description = "离线语音",
-                    active = activePanel == KeyboardPanel.VOICE,
-                    palette = palette,
-                ) {
-                    onAction(KeyboardAction.OpenPanel(togglePanel(activePanel, KeyboardPanel.VOICE)))
-                }
-
-                ToolbarIconButton(
-                    icon = Icons.Rounded.Draw,
-                    description = "离线手写",
-                    active = activePanel == KeyboardPanel.HANDWRITING,
-                    palette = palette,
-                ) {
-                    onAction(KeyboardAction.OpenPanel(togglePanel(activePanel, KeyboardPanel.HANDWRITING)))
-                }
-
-                // One-tap Panic Shred button
-                Box(
+            else -> {
+                // Spacious 6-item minimalist toolbar
+                Row(
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { onAction(KeyboardAction.PanicShred) },
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.DeleteForever,
-                        contentDescription = "一键粉碎",
-                        tint = palette.dangerAccent,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.incognitoBadgeBg)
+                            .clickable { onAction(KeyboardAction.ToggleIncognito) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Security,
+                            contentDescription = "切换无痕或学习模式",
+                            tint = palette.incognitoBadgeFg,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = when {
+                                isPasswordMuted -> "密码静音"
+                                isHighSensitivityApp -> "增强隔离"
+                                incognitoActive -> "无痕"
+                                else -> "学习"
+                            },
+                            color = palette.incognitoBadgeFg,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
 
-                ToolbarIconButton(
-                    icon = Icons.Rounded.Settings,
-                    description = "设置",
-                    active = false,
-                    palette = palette,
-                ) {
-                    onAction(KeyboardAction.OpenSettingsApp)
-                }
+                    AiryToolbarIcon(
+                        icon = Icons.Rounded.ContentPaste,
+                        description = "剪贴板",
+                        active = activePanel == KeyboardPanel.CLIPBOARD,
+                        palette = palette,
+                    ) {
+                        onAction(KeyboardAction.OpenPanel(togglePanel(activePanel, KeyboardPanel.CLIPBOARD)))
+                    }
 
-                ToolbarIconButton(
-                    icon = Icons.Rounded.KeyboardArrowDown,
-                    description = "收起",
-                    active = false,
-                    palette = palette,
-                ) {
-                    onAction(KeyboardAction.HideKeyboard)
+                    AiryToolbarIcon(
+                        icon = Icons.Rounded.EmojiEmotions,
+                        description = "表情",
+                        active = activePanel == KeyboardPanel.EMOJI,
+                        palette = palette,
+                    ) {
+                        onAction(KeyboardAction.OpenPanel(togglePanel(activePanel, KeyboardPanel.EMOJI)))
+                    }
+
+                    AiryToolbarIcon(
+                        icon = Icons.Rounded.Mic,
+                        description = "离线语音",
+                        active = activePanel == KeyboardPanel.VOICE,
+                        palette = palette,
+                    ) {
+                        onAction(KeyboardAction.OpenPanel(togglePanel(activePanel, KeyboardPanel.VOICE)))
+                    }
+
+                    AiryToolbarIcon(
+                        icon = Icons.Rounded.GridView,
+                        description = "更多工具",
+                        active = activePanel == KeyboardPanel.MORE_TOOLS ||
+                            activePanel == KeyboardPanel.SCHEMA_PICKER ||
+                            activePanel == KeyboardPanel.HANDWRITING ||
+                            activePanel == KeyboardPanel.TEXT_EDIT,
+                        palette = palette,
+                    ) {
+                        onAction(KeyboardAction.OpenPanel(togglePanel(activePanel, KeyboardPanel.MORE_TOOLS)))
+                    }
+
+                    AiryToolbarIcon(
+                        icon = Icons.Rounded.KeyboardArrowDown,
+                        description = "收起键盘",
+                        active = false,
+                        palette = palette,
+                    ) {
+                        onAction(KeyboardAction.HideKeyboard)
+                    }
                 }
             }
         }
@@ -263,7 +337,7 @@ private fun togglePanel(current: KeyboardPanel, target: KeyboardPanel): Keyboard
 }
 
 @Composable
-private fun ToolbarIconButton(
+private fun AiryToolbarIcon(
     icon: ImageVector,
     description: String,
     active: Boolean,
@@ -272,17 +346,17 @@ private fun ToolbarIconButton(
 ) {
     Box(
         modifier = Modifier
-            .size(32.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (active) palette.accentKeyBackground.copy(alpha = 0.2f) else palette.toolbarBackground)
+            .size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) palette.accentKeyBackground.copy(alpha = 0.18f) else palette.toolbarBackground)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = description,
-            tint = if (active) palette.accentKeyBackground else palette.keyText,
-            modifier = Modifier.size(19.dp),
+            tint = if (active) palette.accentKeyBackground else palette.keyText.copy(alpha = 0.88f),
+            modifier = Modifier.size(20.dp),
         )
     }
 }

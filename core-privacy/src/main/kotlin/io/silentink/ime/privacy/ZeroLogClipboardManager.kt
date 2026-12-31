@@ -9,7 +9,7 @@ enum class SensitiveReason {
     NONE,
     OTP_CODE,
     PRIVATE_KEY_OR_CERT,
-    PROXY_OR_VPN_LINK,
+    SENSITIVE_URI,
     AUTH_TOKEN_OR_SECRET,
     SEED_PHRASE_CANDIDATE,
 }
@@ -97,6 +97,19 @@ class ZeroLogClipboardManager(
         _entries.value = _entries.value.filterNot { it.id == id }
     }
 
+    /**
+     * Handles burn-after-reading when user pastes an entry.
+     * Returns true if the entry was burned (caller should also clear Android system clipboard).
+     */
+    fun onEntryPasted(id: String, config: PrivacyConfig): Boolean {
+        if (!config.clipboardBurnAfterPaste) return false
+        val target = _entries.value.firstOrNull { it.id == id } ?: return false
+        if (target.pinned) return false
+        _entries.value = _entries.value.filterNot { it.id == id }
+        lastCapturedHash = 0
+        return true
+    }
+
     fun purgeExpired(nowMs: Long = clockMs()) {
         _entries.value = _entries.value.filter { entry ->
             entry.pinned || entry.expiresAtMs == null || entry.expiresAtMs > nowMs
@@ -118,8 +131,8 @@ class ZeroLogClipboardManager(
     companion object {
         private val OTP_REGEX = Regex("^\\s*\\d{4,8}\\s*$")
         private val PRIVATE_KEY_REGEX = Regex("-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
-        private val PROXY_URI_REGEX = Regex(
-            "(?i)(vmess|vless|trojan|ss|ssr|hysteria2|hy2|tuic|wireguard|wg)://\\S+",
+        private val SENSITIVE_URI_REGEX = Regex(
+            "(?i)(vmess|vless|trojan|ss|ssr|hysteria2|hy2|tuic|wireguard|wg|magnet)://\\S+",
         )
         private val JWT_OR_TOKEN_REGEX = Regex(
             "(eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}|" +
@@ -132,7 +145,7 @@ class ZeroLogClipboardManager(
             val trimmed = text.trim()
             if (OTP_REGEX.matches(trimmed)) return SensitiveReason.OTP_CODE
             if (PRIVATE_KEY_REGEX.containsMatchIn(trimmed)) return SensitiveReason.PRIVATE_KEY_OR_CERT
-            if (PROXY_URI_REGEX.containsMatchIn(trimmed)) return SensitiveReason.PROXY_OR_VPN_LINK
+            if (SENSITIVE_URI_REGEX.containsMatchIn(trimmed)) return SensitiveReason.SENSITIVE_URI
             if (JWT_OR_TOKEN_REGEX.containsMatchIn(trimmed)) return SensitiveReason.AUTH_TOKEN_OR_SECRET
             if (SEED_PHRASE_REGEX.matches(trimmed)) return SensitiveReason.SEED_PHRASE_CANDIDATE
             return SensitiveReason.NONE

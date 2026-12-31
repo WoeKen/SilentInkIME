@@ -4,27 +4,33 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
+val enableNativeRime = project.findProperty("enableNativeRime")?.toString()?.toBoolean() == true
+
 android {
     namespace = "io.silentink.ime.rime"
-    compileSdk = 35
+    compileSdk = 34
 
     defaultConfig {
         minSdk = 29
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
-        externalNativeBuild {
-            cmake {
-                cppFlags += listOf("-std=c++17", "-fvisibility=hidden", "-O2")
-                arguments += listOf("-DANDROID_STL=c++_shared")
+        if (enableNativeRime) {
+            externalNativeBuild {
+                cmake {
+                    cppFlags += listOf("-std=c++17", "-fvisibility=hidden", "-O2")
+                    arguments += listOf("-DANDROID_STL=c++_shared")
+                }
             }
         }
     }
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+    if (enableNativeRime) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+                version = "3.22.1"
+            }
         }
     }
 

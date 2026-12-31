@@ -4,9 +4,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,7 +25,6 @@ import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.KeyboardCapslock
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.SpaceBar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,43 +33,90 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import io.silentink.ime.glide.TouchPoint
+import io.silentink.ime.privacy.EditorAction
 import io.silentink.ime.rime.InputSchema
 import io.silentink.ime.rime.LayoutFamily
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 private data class KeySpec(
     val primary: Char,
     val flickSymbol: String,
+    val longPressAlts: List<String>,
+)
+
+/**
+ * In-window key preview state (zero WindowManager.addView / zero Popup BadTokenException risk!).
+ */
+private data class ActiveKeyOverlay(
+    val label: String,
+    val alts: List<String>,
+    val showAlts: Boolean,
+    val selectedAltIdx: Int,
+    val anchorCenterX: Float,
+    val anchorTopY: Float,
 )
 
 private val ROW_1 = listOf(
-    KeySpec('q', "1"), KeySpec('w', "2"), KeySpec('e', "3"), KeySpec('r', "4"), KeySpec('t', "5"),
-    KeySpec('y', "6"), KeySpec('u', "7"), KeySpec('i', "8"), KeySpec('o', "9"), KeySpec('p', "0"),
+    KeySpec('q', "1", listOf("1", "~", "`")),
+    KeySpec('w', "2", listOf("2", "\\", "|")),
+    KeySpec('e', "3", listOf("3", "€", "£")),
+    KeySpec('r', "4", listOf("4", "®", "™")),
+    KeySpec('t', "5", listOf("5", "°", "‰")),
+    KeySpec('y', "6", listOf("6", "^", "¥")),
+    KeySpec('u', "7", listOf("7", "_", "ü")),
+    KeySpec('i', "8", listOf("8", "[", "]")),
+    KeySpec('o', "9", listOf("9", "{", "}")),
+    KeySpec('p', "0", listOf("0", "<", ">")),
 )
 
 private val ROW_2 = listOf(
-    KeySpec('a', "@"), KeySpec('s', "#"), KeySpec('d', "$"), KeySpec('f', "%"), KeySpec('g', "&"),
-    KeySpec('h', "-"), KeySpec('j', "+"), KeySpec('k', "("), KeySpec('l', ")"),
+    KeySpec('a', "@", listOf("@", "à", "á")),
+    KeySpec('s', "#", listOf("#", "§", "$")),
+    KeySpec('d', "$", listOf("$", "￥", "€")),
+    KeySpec('f', "%", listOf("%", "/", "\\")),
+    KeySpec('g', "&", listOf("&", "|", "^")),
+    KeySpec('h', "-", listOf("-", "—", "_")),
+    KeySpec('j', "+", listOf("+", "=", "±")),
+    KeySpec('k', "(", listOf("(", "（", "【")),
+    KeySpec('l', ")", listOf(")", "）", "】")),
 )
 
 private val ROW_3 = listOf(
-    KeySpec('z', "*"), KeySpec('x', "\""), KeySpec('c', "'"), KeySpec('v', ":"),
-    KeySpec('b', ";"), KeySpec('n', "!"), KeySpec('m', "?"),
+    KeySpec('z', "*", listOf("*", "×", "•")),
+    KeySpec('x', "\"", listOf("\"", "“", "”")),
+    KeySpec('c', "'", listOf("'", "‘", "’")),
+    KeySpec('v', ":", listOf(":", "：", ";")),
+    KeySpec('b', ";", listOf(";", "；", "、")),
+    KeySpec('n', "!", listOf("!", "！", "¡")),
+    KeySpec('m', "?", listOf("?", "？", "¿")),
 )
 
 private val CODING_EXTRA_ROW = listOf(
@@ -80,10 +127,22 @@ private val CODING_EXTRA_ROW = listOf(
 fun QwertyAndCodingLayout(
     schema: InputSchema,
     shiftState: ShiftState,
+    editorAction: EditorAction,
+    isUriField: Boolean,
+    isEmailField: Boolean,
     uiConfig: KeyboardUiConfig,
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
+    val density = LocalDensity.current
+    val glideThresholdPx = with(density) { 46.dp.toPx() }
+    val glideSampleStepPx = with(density) { 6.dp.toPx() }
+    val cursorSlideStepPx = with(density) { 12.dp.toPx() }
+    val bubbleWidthPx = with(density) { 46.dp.toPx() }
+    val bubbleHeightPx = with(density) { 50.dp.toPx() }
+    val altsWidthPx = with(density) { 124.dp.toPx() }
+    val liftOffsetPx = with(density) { 8.dp.toPx() }
+
     val isCoding = schema.layoutType == LayoutFamily.CODING_EN
     val isSplit = uiConfig.displayMode == KeyboardDisplayMode.SPLIT
     val isUpper = shiftState != ShiftState.LOWER
@@ -91,86 +150,115 @@ fun QwertyAndCodingLayout(
     val gapV = uiConfig.keyVerticalGapDp.dp
     val radius = RoundedCornerShape(uiConfig.keyCornerRadiusDp.dp)
 
-    val glidePoints = remember { mutableStateListOf<Offset>() }
-    var letterGridSize by remember { mutableStateOf(IntSize.Zero) }
+    val keyRowHeight = ((uiConfig.keyboardHeightDp - 64) / 4).coerceIn(38, 62).dp
+    val bottomRowHeight = (keyRowHeight.value * 0.94f).coerceIn(38f, 56f).dp
 
-    Column(
+    val glidePoints = remember { mutableStateListOf<Offset>() }
+    var isGlidingActive by remember { mutableStateOf(false) }
+    var letterGridSize by remember { mutableStateOf(IntSize.Zero) }
+    var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var activeOverlay by remember { mutableStateOf<ActiveKeyOverlay?>(null) }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(gapV),
+            .onGloballyPositioned { rootCoords = it },
     ) {
-        // Optional number row or Coding symbol row
-        if (isCoding) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                CODING_EXTRA_ROW.forEach { sym ->
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxSize()
-                            .clip(radius)
-                            .background(palette.actionKeyBackground)
-                            .clickable {
-                                val text = if (sym == "Tab") "\t" else sym
-                                onAction(KeyboardAction.CommitDirect(text))
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = sym,
-                            color = palette.keyText,
-                            fontSize = if (sym == "Tab") 10.sp else 13.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-        } else if (uiConfig.showNumberRow) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp),
-                horizontalArrangement = Arrangement.spacedBy(gapH),
-            ) {
-                "1234567890".forEach { digit ->
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxSize()
-                            .clip(radius)
-                            .background(palette.actionKeyBackground)
-                            .clickable { onAction(KeyboardAction.CommitDirect(digit.toString())) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(text = digit.toString(), color = palette.keyText, fontSize = 14.sp)
-                    }
-                }
-            }
-        }
-
-        // 3 letter rows wrapped in optional Glide/Swipe trail canvas
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .onSizeChanged { letterGridSize = it }
-                .then(
-                    if (uiConfig.glideTypingEnabled && !isCoding) {
-                        Modifier.pointerInput(schema) {
-                            detectDragGestures(
-                                onDragStart = { start ->
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(gapV),
+        ) {
+            if (isCoding) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    CODING_EXTRA_ROW.forEach { sym ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(radius)
+                                .background(palette.actionKeyBackground)
+                                .clickable {
+                                    val text = if (sym == "Tab") "\t" else sym
+                                    onAction(KeyboardAction.CommitDirect(text))
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = sym,
+                                color = palette.keyText,
+                                fontSize = if (sym == "Tab") 10.sp else 13.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            } else if (uiConfig.showNumberRow) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp),
+                    horizontalArrangement = Arrangement.spacedBy(gapH),
+                ) {
+                    "1234567890".forEach { digit ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(radius)
+                                .background(palette.actionKeyBackground)
+                                .clickable { onAction(KeyboardAction.CommitDirect(digit.toString())) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(text = digit.toString(), color = palette.keyText, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+
+            // DPI-aware non-conflicting touch router for 26-key glide vs tap/flick/long-press
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { letterGridSize = it }
+                    .then(
+                        if (uiConfig.glideTypingEnabled && !isCoding) {
+                            Modifier.pointerInput(schema, glideThresholdPx) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                    val start = down.position
                                     glidePoints.clear()
                                     glidePoints.add(start)
-                                },
-                                onDrag = { change, _ ->
-                                    glidePoints.add(change.position)
-                                },
-                                onDragEnd = {
-                                    if (glidePoints.size >= 5 && letterGridSize.width > 0 && letterGridSize.height > 0) {
+                                    isGlidingActive = false
+
+                                    while (true) {
+                                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) break
+                                        val pos = change.position
+                                        val dx = abs(pos.x - start.x)
+                                        val dy = abs(pos.y - start.y)
+
+                                        if (!isGlidingActive && dx > glideThresholdPx && dx > dy * 1.25f) {
+                                            isGlidingActive = true
+                                            activeOverlay = null
+                                        }
+                                        if (isGlidingActive) {
+                                            val last = glidePoints.lastOrNull()
+                                            if (glidePoints.size < 120 && (last == null || hypot(pos.x - last.x, pos.y - last.y) > glideSampleStepPx)) {
+                                                glidePoints.add(pos)
+                                            }
+                                            change.consume()
+                                        }
+                                    }
+
+                                    if (isGlidingActive && glidePoints.size >= 4 && letterGridSize.width > 0 && letterGridSize.height > 0) {
                                         val norm = glidePoints.map { pt ->
                                             TouchPoint(
                                                 x = (pt.x / letterGridSize.width).coerceIn(0f, 1f),
@@ -180,270 +268,327 @@ fun QwertyAndCodingLayout(
                                         onAction(KeyboardAction.GlidePath(norm))
                                     }
                                     glidePoints.clear()
-                                },
-                                onDragCancel = { glidePoints.clear() },
+                                    isGlidingActive = false
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(gapV)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(keyRowHeight),
+                        horizontalArrangement = Arrangement.spacedBy(gapH),
+                    ) {
+                        ROW_1.forEachIndexed { idx, spec ->
+                            if (isSplit && idx == 5) Spacer(modifier = Modifier.width(28.dp))
+                            LetterKeyCell(
+                                spec = spec,
+                                isUpper = isUpper,
+                                isGliding = isGlidingActive,
+                                rootCoordsProvider = { rootCoords },
+                                uiConfig = uiConfig,
+                                palette = palette,
+                                radius = radius,
+                                modifier = Modifier.weight(1f),
+                                onOverlayChange = { activeOverlay = it },
+                                onAction = onAction,
                             )
                         }
-                    } else {
-                        Modifier
-                    },
-                ),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(gapV)) {
-                // Row 1 (QWERTYUIOP)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp),
-                    horizontalArrangement = Arrangement.spacedBy(gapH),
-                ) {
-                    ROW_1.forEachIndexed { idx, spec ->
-                        if (isSplit && idx == 5) Spacer(modifier = Modifier.width(28.dp))
-                        LetterKeyCell(
-                            spec = spec,
-                            isUpper = isUpper,
-                            uiConfig = uiConfig,
-                            palette = palette,
-                            radius = radius,
-                            modifier = Modifier.weight(1f),
-                            onAction = onAction,
-                        )
                     }
-                }
 
-                // Row 2 (ASDFGHJKL)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp)
-                        .padding(horizontal = if (isSplit) 0.dp else 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(gapH),
-                ) {
-                    ROW_2.forEachIndexed { idx, spec ->
-                        if (isSplit && idx == 5) Spacer(modifier = Modifier.width(28.dp))
-                        LetterKeyCell(
-                            spec = spec,
-                            isUpper = isUpper,
-                            uiConfig = uiConfig,
-                            palette = palette,
-                            radius = radius,
-                            modifier = Modifier.weight(1f),
-                            onAction = onAction,
-                        )
-                    }
-                }
-
-                // Row 3 (Shift + ZXCVBNM + Backspace with left-swipe whole-word delete)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp),
-                    horizontalArrangement = Arrangement.spacedBy(gapH),
-                ) {
-                    // Shift key
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .weight(1.45f)
-                            .fillMaxSize()
-                            .clip(radius)
-                            .background(
-                                if (shiftState == ShiftState.CAPS_LOCK) palette.accentKeyBackground
-                                else palette.actionKeyBackground,
+                            .fillMaxWidth()
+                            .height(keyRowHeight)
+                            .padding(horizontal = if (isSplit) 0.dp else 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(gapH),
+                    ) {
+                        ROW_2.forEachIndexed { idx, spec ->
+                            if (isSplit && idx == 5) Spacer(modifier = Modifier.width(28.dp))
+                            LetterKeyCell(
+                                spec = spec,
+                                isUpper = isUpper,
+                                isGliding = isGlidingActive,
+                                rootCoordsProvider = { rootCoords },
+                                uiConfig = uiConfig,
+                                palette = palette,
+                                radius = radius,
+                                modifier = Modifier.weight(1f),
+                                onOverlayChange = { activeOverlay = it },
+                                onAction = onAction,
                             )
-                            .clickable { onAction(KeyboardAction.ToggleShift) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardCapslock,
-                            contentDescription = "大小写切换",
-                            tint = if (shiftState == ShiftState.CAPS_LOCK) palette.accentKeyText
-                            else if (shiftState == ShiftState.UPPER_ONCE) palette.accentKeyBackground
-                            else palette.keyText,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        }
                     }
 
-                    ROW_3.forEachIndexed { idx, spec ->
-                        if (isSplit && idx == 4) Spacer(modifier = Modifier.width(24.dp))
-                        LetterKeyCell(
-                            spec = spec,
-                            isUpper = isUpper,
-                            uiConfig = uiConfig,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(keyRowHeight),
+                        horizontalArrangement = Arrangement.spacedBy(gapH),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1.45f)
+                                .fillMaxSize()
+                                .clip(radius)
+                                .background(
+                                    if (shiftState == ShiftState.CAPS_LOCK) palette.accentKeyBackground
+                                    else palette.actionKeyBackground,
+                                )
+                                .clickable { onAction(KeyboardAction.ToggleShift) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardCapslock,
+                                contentDescription = "大小写切换",
+                                tint = if (shiftState == ShiftState.CAPS_LOCK) palette.accentKeyText
+                                else if (shiftState == ShiftState.UPPER_ONCE) palette.accentKeyBackground
+                                else palette.keyText,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+
+                        ROW_3.forEachIndexed { idx, spec ->
+                            if (isSplit && idx == 4) Spacer(modifier = Modifier.width(24.dp))
+                            LetterKeyCell(
+                                spec = spec,
+                                isUpper = isUpper,
+                                isGliding = isGlidingActive,
+                                rootCoordsProvider = { rootCoords },
+                                uiConfig = uiConfig,
+                                palette = palette,
+                                radius = radius,
+                                modifier = Modifier.weight(1f),
+                                onOverlayChange = { activeOverlay = it },
+                                onAction = onAction,
+                            )
+                        }
+
+                        AcceleratedBackspaceKey(
                             palette = palette,
                             radius = radius,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1.45f),
                             onAction = onAction,
                         )
                     }
+                }
 
-                    // Backspace key (tap = delete char, swipe left = delete whole word)
-                    var bsDragAccum by remember { mutableFloatStateOf(0f) }
-                    Box(
-                        modifier = Modifier
-                            .weight(1.45f)
-                            .fillMaxSize()
-                            .clip(radius)
-                            .background(palette.actionKeyBackground)
-                            .pointerInput(Unit) {
-                                detectHorizontalDragGestures(
-                                    onDragStart = { bsDragAccum = 0f },
-                                    onHorizontalDrag = { _, dragAmount -> bsDragAccum += dragAmount },
-                                    onDragEnd = {
-                                        if (bsDragAccum < -42f) {
-                                            onAction(KeyboardAction.DeleteWholeWord)
-                                        }
-                                        bsDragAccum = 0f
-                                    },
-                                )
+                if (glidePoints.size > 1) {
+                    Canvas(modifier = Modifier.matchParentSize()) {
+                        val path = Path().apply {
+                            moveTo(glidePoints.first().x, glidePoints.first().y)
+                            for (i in 1 until glidePoints.size) {
+                                lineTo(glidePoints[i].x, glidePoints[i].y)
                             }
-                            .clickable { onAction(KeyboardAction.Backspace) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Backspace,
-                            contentDescription = "退格",
-                            tint = palette.keyText,
-                            modifier = Modifier.size(20.dp),
+                        }
+                        drawPath(
+                            path = path,
+                            color = palette.glideTrail.copy(alpha = 0.78f),
+                            style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round),
                         )
                     }
                 }
             }
 
-            // Glide trail overlay
-            if (glidePoints.size > 1) {
-                Canvas(modifier = Modifier.matchParentSize()) {
-                    val path = Path().apply {
-                        moveTo(glidePoints.first().x, glidePoints.first().y)
-                        for (i in 1 until glidePoints.size) {
-                            lineTo(glidePoints[i].x, glidePoints[i].y)
-                        }
-                    }
-                    drawPath(
-                        path = path,
-                        color = palette.glideTrail.copy(alpha = 0.72f),
-                        style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            // Row 4
+            val leftPunct = when {
+                isUriField -> "/"
+                isEmailField -> "@"
+                isCoding -> ","
+                else -> "，"
+            }
+            val rightPunct = when {
+                isUriField || isEmailField -> ".com"
+                isCoding -> "."
+                else -> "。"
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(bottomRowHeight),
+                horizontalArrangement = Arrangement.spacedBy(gapH),
+            ) {
+                ActionTextKey(
+                    label = "?123",
+                    palette = palette,
+                    radius = radius,
+                    modifier = Modifier.weight(1.25f),
+                ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SYMBOLS)) }
+
+                ActionTextKey(
+                    label = leftPunct,
+                    palette = palette,
+                    radius = radius,
+                    modifier = Modifier.weight(0.95f),
+                ) { onAction(KeyboardAction.CommitDirect(leftPunct)) }
+
+                Box(
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .fillMaxSize()
+                        .clip(radius)
+                        .background(palette.actionKeyBackground)
+                        .clickable {
+                            val next = if (schema == InputSchema.ENGLISH_CODING) {
+                                InputSchema.PINYIN_26
+                            } else {
+                                InputSchema.ENGLISH_CODING
+                            }
+                            onAction(KeyboardAction.SwitchSchema(next))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Language,
+                        contentDescription = "中英切换",
+                        tint = palette.keyText,
+                        modifier = Modifier.size(19.dp),
                     )
+                }
+
+                var cursorAccum by remember { mutableFloatStateOf(0f) }
+                Box(
+                    modifier = Modifier
+                        .weight(3.55f)
+                        .fillMaxSize()
+                        .then(
+                            if (!uiConfig.showKeyBorders) Modifier.shadow(0.6.dp, radius)
+                            else Modifier,
+                        )
+                        .clip(radius)
+                        .background(palette.keyBackground)
+                        .then(
+                            if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
+                            else Modifier,
+                        )
+                        .pointerInput(cursorSlideStepPx) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { cursorAccum = 0f },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    cursorAccum += dragAmount
+                                    if (cursorAccum >= cursorSlideStepPx) {
+                                        onAction(KeyboardAction.MoveCursor(1))
+                                        cursorAccum -= cursorSlideStepPx
+                                    } else if (cursorAccum <= -cursorSlideStepPx) {
+                                        onAction(KeyboardAction.MoveCursor(-1))
+                                        cursorAccum += cursorSlideStepPx
+                                    }
+                                },
+                                onDragEnd = { cursorAccum = 0f },
+                            )
+                        }
+                        .clickable { onAction(KeyboardAction.Space) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = schema.shortBadge,
+                        color = palette.keySubText.copy(alpha = 0.8f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+
+                ActionTextKey(
+                    label = rightPunct,
+                    palette = palette,
+                    radius = radius,
+                    modifier = Modifier.weight(if (rightPunct.length > 1) 1.15f else 0.95f),
+                ) { onAction(KeyboardAction.CommitDirect(rightPunct)) }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1.65f)
+                        .fillMaxSize()
+                        .clip(radius)
+                        .background(palette.accentKeyBackground)
+                        .clickable { onAction(KeyboardAction.Enter) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (editorAction == EditorAction.ENTER) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                            contentDescription = "换行",
+                            tint = palette.accentKeyText,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    } else {
+                        Text(
+                            text = editorAction.label,
+                            color = palette.accentKeyText,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
         }
 
-        // Row 4 (123 / Lang / Comma / Space with cursor slide / Period / Enter)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp),
-            horizontalArrangement = Arrangement.spacedBy(gapH),
-        ) {
-            ActionTextKey(
-                label = "?123",
-                palette = palette,
-                radius = radius,
-                modifier = Modifier.weight(1.3f),
-            ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SYMBOLS)) }
+        // Pure in-tree floating key preview & long-press overlay (ZERO WindowManager IPC, 120 FPS, crash-proof!)
+        val overlay = activeOverlay
+        if (overlay != null && !isGlidingActive) {
+            val containerWidth = rootCoords?.size?.width?.toFloat() ?: 0f
+            val w = if (overlay.showAlts) altsWidthPx else bubbleWidthPx
+            val rawX = overlay.anchorCenterX - w / 2f
+            val clampedX = if (containerWidth > w) rawX.coerceIn(4f, containerWidth - w - 4f) else 4f
+            val yPos = (overlay.anchorTopY - bubbleHeightPx - liftOffsetPx).coerceAtLeast(0f)
 
-            ActionTextKey(
-                label = if (isCoding) "," else "，",
-                palette = palette,
-                radius = radius,
-                modifier = Modifier.weight(0.9f),
-            ) { onAction(KeyboardAction.CommitDirect(if (isCoding) "," else "，")) }
-
-            // Language toggle key (CN <-> EN/Code)
             Box(
                 modifier = Modifier
-                    .weight(1.0f)
-                    .fillMaxSize()
-                    .clip(radius)
-                    .background(palette.actionKeyBackground)
-                    .clickable {
-                        val next = if (schema == InputSchema.ENGLISH_CODING) {
-                            InputSchema.PINYIN_26
-                        } else {
-                            InputSchema.ENGLISH_CODING
-                        }
-                        onAction(KeyboardAction.SwitchSchema(next))
-                    },
-                contentAlignment = Alignment.Center,
+                    .zIndex(10f)
+                    .offset { IntOffset(clampedX.roundToInt(), yPos.roundToInt()) },
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Language,
-                    contentDescription = "中英切换",
-                    tint = palette.keyText,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
-
-            // Spacebar with horizontal cursor sliding
-            var cursorAccum by remember { mutableFloatStateOf(0f) }
-            Box(
-                modifier = Modifier
-                    .weight(3.8f)
-                    .fillMaxSize()
-                    .clip(radius)
-                    .background(palette.keyBackground)
-                    .then(
-                        if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
-                        else Modifier,
-                    )
-                    .pointerInput(Unit) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { cursorAccum = 0f },
-                            onHorizontalDrag = { _, dragAmount ->
-                                cursorAccum += dragAmount
-                                val stepPx = 22f
-                                if (cursorAccum >= stepPx) {
-                                    onAction(KeyboardAction.MoveCursor(1))
-                                    cursorAccum -= stepPx
-                                } else if (cursorAccum <= -stepPx) {
-                                    onAction(KeyboardAction.MoveCursor(-1))
-                                    cursorAccum += stepPx
-                                }
-                            },
-                            onDragEnd = { cursorAccum = 0f },
+                if (overlay.showAlts) {
+                    Row(
+                        modifier = Modifier
+                            .shadow(6.dp, RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.toolbarBackground)
+                            .border(1.dp, palette.accentKeyBackground, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        overlay.alts.forEachIndexed { idx, sym ->
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(
+                                        if (idx == overlay.selectedAltIdx) palette.accentKeyBackground
+                                        else palette.keyBackground,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = sym,
+                                    color = if (idx == overlay.selectedAltIdx) palette.accentKeyText else palette.keyText,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 46.dp, height = 50.dp)
+                            .shadow(6.dp, RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.accentKeyBackground),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = overlay.label,
+                            color = palette.accentKeyText,
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
-                    .clickable { onAction(KeyboardAction.Space) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Rounded.SpaceBar,
-                        contentDescription = null,
-                        tint = palette.keySubText,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = "静墨 · ${schema.shortBadge}",
-                        color = palette.keySubText,
-                        fontSize = 11.sp,
-                    )
                 }
-            }
-
-            ActionTextKey(
-                label = if (isCoding) "." else "。",
-                palette = palette,
-                radius = radius,
-                modifier = Modifier.weight(0.9f),
-            ) { onAction(KeyboardAction.CommitDirect(if (isCoding) "." else "。")) }
-
-            // Enter key
-            Box(
-                modifier = Modifier
-                    .weight(1.6f)
-                    .fillMaxSize()
-                    .clip(radius)
-                    .background(palette.accentKeyBackground)
-                    .clickable { onAction(KeyboardAction.Enter) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
-                    contentDescription = "回车",
-                    tint = palette.accentKeyText,
-                    modifier = Modifier.size(20.dp),
-                )
             }
         }
     }
@@ -453,52 +598,126 @@ fun QwertyAndCodingLayout(
 private fun LetterKeyCell(
     spec: KeySpec,
     isUpper: Boolean,
+    isGliding: Boolean,
+    rootCoordsProvider: () -> LayoutCoordinates?,
     uiConfig: KeyboardUiConfig,
     palette: KeyboardPalette,
     radius: RoundedCornerShape,
     modifier: Modifier = Modifier,
+    onOverlayChange: (ActiveKeyOverlay?) -> Unit,
     onAction: (KeyboardAction) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val flickThresholdPx = with(density) { 22.dp.toPx() }
+    val cancelHoldDxPx = with(density) { 26.dp.toPx() }
+    val altStepPx = with(density) { 36.dp.toPx() }
+
     val displayChar = if (isUpper) spec.primary.uppercaseChar() else spec.primary
-    var verticalDrag by remember { mutableFloatStateOf(0f) }
+    var isPressed by remember { mutableStateOf(false) }
+    var keyCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+
+    fun publishOverlay(label: String, showAlts: Boolean, altIdx: Int) {
+        val root = rootCoordsProvider()
+        val self = keyCoords
+        if (root == null || self == null || !root.isAttached || !self.isAttached) return
+        val topLeft = root.localPositionOf(self, Offset.Zero)
+        onOverlayChange(
+            ActiveKeyOverlay(
+                label = label,
+                alts = spec.longPressAlts,
+                showAlts = showAlts,
+                selectedAltIdx = altIdx,
+                anchorCenterX = topLeft.x + self.size.width / 2f,
+                anchorTopY = topLeft.y,
+            ),
+        )
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
+            .onGloballyPositioned { keyCoords = it }
+            .then(
+                if (!uiConfig.showKeyBorders && !isPressed) Modifier.shadow(0.6.dp, radius)
+                else Modifier,
+            )
             .clip(radius)
-            .background(palette.keyBackground)
+            .background(if (isPressed && !isGliding) palette.accentKeyBackground.copy(alpha = 0.28f) else palette.keyBackground)
             .then(
                 if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
                 else Modifier,
             )
-            .then(
-                if (uiConfig.flickUpSymbolsEnabled) {
-                    Modifier.pointerInput(spec) {
-                        detectVerticalDragGestures(
-                            onDragStart = { verticalDrag = 0f },
-                            onVerticalDrag = { _, dragAmount -> verticalDrag += dragAmount },
-                            onDragEnd = {
-                                if (verticalDrag < -34f) {
-                                    onAction(KeyboardAction.CommitDirect(spec.flickSymbol))
-                                }
-                                verticalDrag = 0f
-                            },
-                        )
+            .pointerInput(spec, isUpper, uiConfig.flickUpSymbolsEnabled, flickThresholdPx) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startPos = down.position
+                    isPressed = true
+                    var isFlick = false
+                    var menuOpen = false
+                    var altIdx = 0
+                    var canceledByGlide = false
+
+                    publishOverlay(displayChar.toString(), showAlts = false, altIdx = 0)
+
+                    val longPressJob = scope.launch {
+                        delay(380L)
+                        if (isPressed && !isFlick && !isGliding) {
+                            menuOpen = true
+                            publishOverlay(displayChar.toString(), showAlts = true, altIdx = 0)
+                        }
                     }
-                } else {
-                    Modifier
-                },
-            )
-            .clickable { onAction(KeyboardAction.KeyChar(displayChar)) },
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.isConsumed || isGliding) {
+                            canceledByGlide = true
+                            break
+                        }
+                        if (!change.pressed) break
+                        val dx = change.position.x - startPos.x
+                        val dy = change.position.y - startPos.y
+
+                        if (menuOpen) {
+                            val nextIdx = ((dx / altStepPx).toInt()).coerceIn(0, spec.longPressAlts.lastIndex)
+                            if (nextIdx != altIdx) {
+                                altIdx = nextIdx
+                                publishOverlay(displayChar.toString(), showAlts = true, altIdx = altIdx)
+                            }
+                        } else if (uiConfig.flickUpSymbolsEnabled && dy < -flickThresholdPx && abs(dy) > abs(dx)) {
+                            if (!isFlick) {
+                                isFlick = true
+                                longPressJob.cancel()
+                                publishOverlay(spec.flickSymbol, showAlts = false, altIdx = 0)
+                            }
+                        } else if (abs(dx) > cancelHoldDxPx) {
+                            longPressJob.cancel()
+                        }
+                    }
+
+                    longPressJob.cancel()
+                    isPressed = false
+                    onOverlayChange(null)
+
+                    if (!canceledByGlide && !isGliding) {
+                        when {
+                            menuOpen -> onAction(KeyboardAction.CommitDirect(spec.longPressAlts[altIdx]))
+                            isFlick -> onAction(KeyboardAction.CommitDirect(spec.flickSymbol))
+                            else -> onAction(KeyboardAction.KeyChar(displayChar))
+                        }
+                    }
+                }
+            },
     ) {
         if (uiConfig.flickUpSymbolsEnabled) {
             Text(
                 text = spec.flickSymbol,
-                color = palette.keySubText,
+                color = palette.keySubText.copy(alpha = 0.55f),
                 fontSize = 9.sp,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 2.dp, end = 3.dp),
+                    .padding(top = 2.dp, end = 3.5.dp),
             )
         }
         Text(
@@ -507,6 +726,71 @@ private fun LetterKeyCell(
             fontSize = 18.sp,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.align(Alignment.Center),
+        )
+    }
+}
+
+@Composable
+private fun AcceleratedBackspaceKey(
+    palette: KeyboardPalette,
+    radius: RoundedCornerShape,
+    modifier: Modifier = Modifier,
+    onAction: (KeyboardAction) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val swipeWordPx = with(density) { 30.dp.toPx() }
+    var pressed by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .clip(radius)
+            .background(if (pressed) palette.dangerAccent.copy(alpha = 0.25f) else palette.actionKeyBackground)
+            .pointerInput(swipeWordPx) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val startX = down.position.x
+                    pressed = true
+                    var swipedWordDelete = false
+                    var repeated = false
+
+                    val repeatJob = scope.launch {
+                        delay(330L)
+                        var ticks = 0
+                        while (pressed && !swipedWordDelete) {
+                            repeated = true
+                            onAction(KeyboardAction.Backspace)
+                            ticks++
+                            delay(if (ticks > 8) 38L else 68L)
+                        }
+                    }
+
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) break
+                        if (!swipedWordDelete && (change.position.x - startX) < -swipeWordPx) {
+                            swipedWordDelete = true
+                            repeatJob.cancel()
+                            onAction(KeyboardAction.DeleteWholeWord)
+                        }
+                    }
+
+                    repeatJob.cancel()
+                    pressed = false
+                    if (!swipedWordDelete && !repeated) {
+                        onAction(KeyboardAction.Backspace)
+                    }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.Backspace,
+            contentDescription = "退格",
+            tint = palette.keyText,
+            modifier = Modifier.size(20.dp),
         )
     }
 }
@@ -530,7 +814,7 @@ private fun ActionTextKey(
         Text(
             text = label,
             color = palette.keyText,
-            fontSize = 13.sp,
+            fontSize = if (label.length > 2) 11.sp else 13.sp,
             fontWeight = FontWeight.Medium,
         )
     }

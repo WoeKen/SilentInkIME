@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "io.silentink.ime.voice"
-    compileSdk = 35
+    compileSdk = 34
 
     defaultConfig {
         minSdk = 29
@@ -25,7 +25,6 @@ android {
 
 dependencies {
     implementation(project(":core-privacy"))
-    implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)

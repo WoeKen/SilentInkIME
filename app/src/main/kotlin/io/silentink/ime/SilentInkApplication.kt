@@ -34,7 +34,7 @@ class SilentInkApplication : Application() {
         vault = EncryptedVault(this)
         settingsStore = SettingsStore(vault)
         clipboardManager = ZeroLogClipboardManager()
-        rimeEngine = RimeEngine(this)
+        rimeEngine = RimeEngine(this, vault)
         glideDecoder = GlideDecoder()
         voiceEngine = OfflineVoiceEngine(this)
         handwritingEngine = OfflineHandwritingEngine(this)

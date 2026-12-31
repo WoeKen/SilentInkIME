@@ -1,11 +1,18 @@
 package io.silentink.ime.rime
 
 import android.content.Context
+import io.silentink.ime.privacy.DataShredder
+import io.silentink.ime.privacy.EncryptedVault
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 data class KeyProcessResult(
     val committedText: String? = null,
@@ -13,61 +20,85 @@ data class KeyProcessResult(
 )
 
 /**
- * Unified offline input engine facade coordinating native librime + zero-log incognito isolation
- * + built-in fallback offline decoder + custom user phrases.
+ * Unified offline input engine facade (v1.2.0):
+ * - Non-blocking background dictionary warm-up (zero startup key-input freeze).
+ * - Real opt-in AES-256-GCM encrypted local frequency learning (read-only / disabled in incognito).
+ * - Native librime JNI integration + zero-censorship Rime Ice/Wubi/Stroke fallback engine.
  */
-class RimeEngine(context: Context) {
+class RimeEngine(
+    context: Context,
+    private val vault: EncryptedVault? = null,
+) {
     private val assetManager = LocalAssetManager(context.applicationContext)
     private val fallback = FallbackOfflineEngine()
     private val mutex = Mutex()
+    private val dictLoadMutex = Mutex()
+    private val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _snapshot = MutableStateFlow(EngineSnapshot())
     val snapshot: StateFlow<EngineSnapshot> = _snapshot.asStateFlow()
 
+    /** Emits only when dictionary word count changes (so MainActivity never recomposes on every keystroke!). */
+    private val _loadedWordCount = MutableStateFlow(fallback.loadedWordCount)
+    val loadedWordCount: StateFlow<Int> = _loadedWordCount.asStateFlow()
+
     private var activeSchema: InputSchema = InputSchema.PINYIN_26
     private var nativeStarted: Boolean = false
     private var incognitoMode: Boolean = true
+    private var canWriteLearning: Boolean = false
     private var composingBuffer = StringBuilder()
     private var selectedT9Syllable: String? = null
+    private var currentAssociations: List<CandidateItem> = emptyList()
 
-    suspend fun initialize(incognito: Boolean) = mutex.withLock {
+    /**
+     * Non-blocking initialization: immediately serves core words while extracting
+     * full dictionaries and building binary cache asynchronously on Dispatchers.IO.
+     */
+    fun initializeAsync(incognito: Boolean, allowLearningWrite: Boolean) {
         incognitoMode = incognito
-        assetManager.ensureBundledAssetsExtracted()
-        val userDir = if (incognito) assetManager.ephemeralIncognitoDir else assetManager.persistentUserDir
-        nativeStarted = RimeNativeBridge.startup(
-            sharedDir = assetManager.sharedDataDir.absolutePath,
-            userDir = userDir.absolutePath,
-            fullCheck = false,
-        )
-        if (nativeStarted) {
-            RimeNativeBridge.selectSchema(activeSchema.rimeSchemaId)
-            // Disable userdb learning inside librime when incognito is enabled
-            RimeNativeBridge.setOption("_silentink_incognito", incognito)
-        }
+        canWriteLearning = allowLearningWrite && !incognito
         publishState()
+
+        bgScope.launch {
+            dictLoadMutex.withLock {
+                loadEncryptedLearningFromVault()
+                assetManager.ensureBundledAssetsExtracted()
+                fallback.loadBundledRimeIceDictsAsyncSafe(assetManager.sharedDataDir, forceRebuildCache = false)
+                _loadedWordCount.value = fallback.loadedWordCount
+            }
+            val userDir = if (incognitoMode) assetManager.ephemeralIncognitoDir else assetManager.persistentUserDir
+            val started = RimeNativeBridge.startup(
+                sharedDir = assetManager.sharedDataDir.absolutePath,
+                userDir = userDir.absolutePath,
+                fullCheck = false,
+            )
+            mutex.withLock {
+                nativeStarted = started
+                if (nativeStarted) {
+                    RimeNativeBridge.selectSchema(activeSchema.rimeSchemaId)
+                    RimeNativeBridge.setOption("_silentink_incognito", incognitoMode)
+                }
+                publishState()
+            }
+        }
     }
 
-    suspend fun setIncognitoMode(incognito: Boolean) = mutex.withLock {
-        if (incognitoMode == incognito) return@withLock
+    suspend fun setLearningPolicy(incognito: Boolean, allowLearningWrite: Boolean) = mutex.withLock {
+        val incognitoChanged = incognitoMode != incognito
         incognitoMode = incognito
-        if (nativeStarted) {
+        canWriteLearning = allowLearningWrite && !incognito
+        if (incognitoChanged && nativeStarted) {
             RimeNativeBridge.clearComposition()
             RimeNativeBridge.shutdown()
-            if (incognito) {
-                assetManager.shredIncognitoWorkspace()
-            }
+            if (incognito) assetManager.shredIncognitoWorkspace()
             val userDir = if (incognito) assetManager.ephemeralIncognitoDir else assetManager.persistentUserDir
             nativeStarted = RimeNativeBridge.startup(
                 sharedDir = assetManager.sharedDataDir.absolutePath,
                 userDir = userDir.absolutePath,
                 fullCheck = false,
             )
-            if (nativeStarted) {
-                RimeNativeBridge.selectSchema(activeSchema.rimeSchemaId)
-            }
+            if (nativeStarted) RimeNativeBridge.selectSchema(activeSchema.rimeSchemaId)
         }
-        composingBuffer.clear()
-        selectedT9Syllable = null
         publishState()
     }
 
@@ -75,9 +106,16 @@ class RimeEngine(context: Context) {
         activeSchema = schema
         composingBuffer.clear()
         selectedT9Syllable = null
+        currentAssociations = emptyList()
         if (nativeStarted) {
             RimeNativeBridge.clearComposition()
             RimeNativeBridge.selectSchema(schema.rimeSchemaId)
+        }
+        // Lazy-load Wubi / Stroke dictionaries only when user actually switches to them
+        if (schema == InputSchema.WUBI_86 || schema == InputSchema.CANGJIE_5) {
+            bgScope.launch { fallback.ensureWubiLoadedAsyncSafe(assetManager.sharedDataDir) }
+        } else if (schema == InputSchema.STROKE) {
+            bgScope.launch { fallback.ensureStrokeLoadedAsyncSafe(assetManager.sharedDataDir) }
         }
         publishState()
     }
@@ -88,14 +126,49 @@ class RimeEngine(context: Context) {
         publishState()
     }
 
-    suspend fun processChar(ch: Char, suppressSuggestions: Boolean = false): KeyProcessResult = mutex.withLock {
-        if (suppressSuggestions) {
-            return@withLock KeyProcessResult(committedText = ch.toString(), consumed = true)
+    suspend fun setFuzzyPinyin(config: FuzzyPinyinConfig) = mutex.withLock {
+        fallback.fuzzyConfig = config
+        publishState()
+    }
+
+    suspend fun processChar(ch: Char, suppressSuggestions: Boolean = false): KeyProcessResult =
+        withContext(Dispatchers.Default) {
+            mutex.withLock {
+                if (suppressSuggestions) {
+                    return@withLock KeyProcessResult(committedText = ch.toString(), consumed = true)
+                }
+
+                if (nativeStarted && activeSchema != InputSchema.PINYIN_T9) {
+                    val handled = RimeNativeBridge.processKey(ch.code, 0)
+                    if (handled) {
+                        val state = RimeNativeBridge.pollState()
+                        _snapshot.value = EngineSnapshot(
+                            schema = activeSchema,
+                            preedit = state.preedit,
+                            candidates = state.candidates.map { CandidateItem(it.text, it.comment, CandidateSource.RIME) },
+                            isNativeLibrimeActive = true,
+                            isIncognitoLocked = incognitoMode,
+                            loadedWordCount = fallback.loadedWordCount,
+                        )
+                        return@withLock KeyProcessResult(
+                            committedText = state.commit.takeIf { it.isNotEmpty() },
+                            consumed = true,
+                        )
+                    }
+                }
+
+                composingBuffer.append(ch)
+                selectedT9Syllable = null
+                currentAssociations = emptyList()
+                publishState()
+                KeyProcessResult(committedText = null, consumed = true)
+            }
         }
 
-        if (nativeStarted && activeSchema != InputSchema.PINYIN_T9) {
-            val handled = RimeNativeBridge.processKey(ch.code, 0)
-            if (handled) {
+    suspend fun processBackspace(): Boolean = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            if (nativeStarted && _snapshot.value.preedit.isNotEmpty()) {
+                RimeNativeBridge.processKey(KEY_BACKSPACE, 0)
                 val state = RimeNativeBridge.pollState()
                 _snapshot.value = EngineSnapshot(
                     schema = activeSchema,
@@ -103,41 +176,18 @@ class RimeEngine(context: Context) {
                     candidates = state.candidates.map { CandidateItem(it.text, it.comment, CandidateSource.RIME) },
                     isNativeLibrimeActive = true,
                     isIncognitoLocked = incognitoMode,
+                    loadedWordCount = fallback.loadedWordCount,
                 )
-                return@withLock KeyProcessResult(
-                    committedText = state.commit.takeIf { it.isNotEmpty() },
-                    consumed = true,
-                )
+                return@withLock true
             }
+            if (composingBuffer.isNotEmpty()) {
+                composingBuffer.deleteCharAt(composingBuffer.length - 1)
+                selectedT9Syllable = null
+                publishState()
+                return@withLock true
+            }
+            false
         }
-
-        // Offline fallback or T9 digit composition
-        composingBuffer.append(ch)
-        selectedT9Syllable = null
-        publishState()
-        KeyProcessResult(committedText = null, consumed = true)
-    }
-
-    suspend fun processBackspace(): Boolean = mutex.withLock {
-        if (nativeStarted && _snapshot.value.preedit.isNotEmpty()) {
-            RimeNativeBridge.processKey(KEY_BACKSPACE, 0)
-            val state = RimeNativeBridge.pollState()
-            _snapshot.value = EngineSnapshot(
-                schema = activeSchema,
-                preedit = state.preedit,
-                candidates = state.candidates.map { CandidateItem(it.text, it.comment, CandidateSource.RIME) },
-                isNativeLibrimeActive = true,
-                isIncognitoLocked = incognitoMode,
-            )
-            return@withLock true
-        }
-        if (composingBuffer.isNotEmpty()) {
-            composingBuffer.deleteCharAt(composingBuffer.length - 1)
-            selectedT9Syllable = null
-            publishState()
-            return@withLock true
-        }
-        false
     }
 
     suspend fun selectT9Syllable(syllable: String) = mutex.withLock {
@@ -145,25 +195,56 @@ class RimeEngine(context: Context) {
         publishState()
     }
 
-    suspend fun selectCandidate(index: Int): String? = mutex.withLock {
-        val current = _snapshot.value
-        val chosen = current.candidates.getOrNull(index) ?: return@withLock null
-        if (nativeStarted && current.isNativeLibrimeActive) {
-            RimeNativeBridge.selectCandidate(index)
-            val state = RimeNativeBridge.pollState()
-            _snapshot.value = EngineSnapshot(
-                schema = activeSchema,
-                preedit = state.preedit,
-                candidates = state.candidates.map { CandidateItem(it.text, it.comment, CandidateSource.RIME) },
-                isNativeLibrimeActive = true,
-                isIncognitoLocked = incognitoMode,
-            )
-            return@withLock state.commit.ifEmpty { chosen.text }
+    suspend fun selectCandidate(index: Int): String? = withContext(Dispatchers.Default) {
+        mutex.withLock {
+            val current = _snapshot.value
+            val chosen = current.candidates.getOrNull(index) ?: return@withLock null
+            if (nativeStarted && current.isNativeLibrimeActive) {
+                RimeNativeBridge.selectCandidate(index)
+                val state = RimeNativeBridge.pollState()
+                _snapshot.value = EngineSnapshot(
+                    schema = activeSchema,
+                    preedit = state.preedit,
+                    candidates = state.candidates.map { CandidateItem(it.text, it.comment, CandidateSource.RIME) },
+                    isNativeLibrimeActive = true,
+                    isIncognitoLocked = incognitoMode,
+                    loadedWordCount = fallback.loadedWordCount,
+                )
+                return@withLock state.commit.ifEmpty { chosen.text }
+            }
+
+            val consumeLen = chosen.consumedLength.takeIf { it > 0 } ?: composingBuffer.length
+            val consumedCode = composingBuffer.substring(0, minOf(consumeLen, composingBuffer.length))
+            if (canWriteLearning && consumedCode.isNotEmpty()) {
+                fallback.recordLearnedWord(consumedCode, chosen.text)
+                persistEncryptedLearningAsync()
+            }
+
+            if (consumeLen >= composingBuffer.length) {
+                composingBuffer.clear()
+                currentAssociations = fallback.predictNextWords(chosen.text)
+            } else {
+                composingBuffer.delete(0, consumeLen)
+                currentAssociations = emptyList()
+            }
+            selectedT9Syllable = null
+            publishState()
+            chosen.text
         }
-        composingBuffer.clear()
-        selectedT9Syllable = null
+    }
+
+    suspend fun selectAssociation(index: Int): String? = mutex.withLock {
+        val chosen = currentAssociations.getOrNull(index) ?: return@withLock null
+        currentAssociations = fallback.predictNextWords(chosen.text)
         publishState()
         chosen.text
+    }
+
+    suspend fun clearAssociations() = mutex.withLock {
+        if (currentAssociations.isNotEmpty()) {
+            currentAssociations = emptyList()
+            publishState()
+        }
     }
 
     suspend fun commitRawComposition(): String? = mutex.withLock {
@@ -177,69 +258,111 @@ class RimeEngine(context: Context) {
         clearCompositionInternal()
     }
 
-    suspend fun shredAllLearnedData() = mutex.withLock {
-        clearCompositionInternal()
-        if (nativeStarted) {
-            RimeNativeBridge.shutdown()
-            nativeStarted = false
+    suspend fun shredAllLearnedData() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            clearCompositionInternal()
+            fallback.clearLearnedFreqs()
+            vault?.deleteEntry(LEARNED_VAULT_KEY)
+            if (nativeStarted) {
+                RimeNativeBridge.shutdown()
+                nativeStarted = false
+            }
+            assetManager.shredLearnedUserDb()
+            val userDir = if (incognitoMode) assetManager.ephemeralIncognitoDir else assetManager.persistentUserDir
+            nativeStarted = RimeNativeBridge.startup(
+                sharedDir = assetManager.sharedDataDir.absolutePath,
+                userDir = userDir.absolutePath,
+                fullCheck = false,
+            )
+            if (nativeStarted) RimeNativeBridge.selectSchema(activeSchema.rimeSchemaId)
+            publishState()
         }
-        assetManager.shredLearnedUserDb()
-        val userDir = if (incognitoMode) assetManager.ephemeralIncognitoDir else assetManager.persistentUserDir
-        nativeStarted = RimeNativeBridge.startup(
-            sharedDir = assetManager.sharedDataDir.absolutePath,
-            userDir = userDir.absolutePath,
-            fullCheck = false,
-        )
-        if (nativeStarted) {
-            RimeNativeBridge.selectSchema(activeSchema.rimeSchemaId)
-        }
-        publishState()
     }
 
-    suspend fun hotRedeploy() = mutex.withLock {
-        clearCompositionInternal()
-        if (nativeStarted) {
-            RimeNativeBridge.shutdown()
-            nativeStarted = false
+    suspend fun hotRedeploy() = withContext(Dispatchers.IO) {
+        dictLoadMutex.withLock {
+            fallback.loadBundledRimeIceDictsAsyncSafe(assetManager.sharedDataDir, forceRebuildCache = true)
+            _loadedWordCount.value = fallback.loadedWordCount
         }
-        val userDir = if (incognitoMode) assetManager.ephemeralIncognitoDir else assetManager.persistentUserDir
-        nativeStarted = RimeNativeBridge.startup(
-            sharedDir = assetManager.sharedDataDir.absolutePath,
-            userDir = userDir.absolutePath,
-            fullCheck = true,
-        )
-        if (nativeStarted) {
-            RimeNativeBridge.selectSchema(activeSchema.rimeSchemaId)
+        mutex.withLock {
+            clearCompositionInternal()
+            if (nativeStarted) {
+                RimeNativeBridge.shutdown()
+                nativeStarted = false
+            }
+            val userDir = if (incognitoMode) assetManager.ephemeralIncognitoDir else assetManager.persistentUserDir
+            nativeStarted = RimeNativeBridge.startup(
+                sharedDir = assetManager.sharedDataDir.absolutePath,
+                userDir = userDir.absolutePath,
+                fullCheck = true,
+            )
+            if (nativeStarted) RimeNativeBridge.selectSchema(activeSchema.rimeSchemaId)
+            publishState()
         }
-        publishState()
     }
 
     fun getAssetManager(): LocalAssetManager = assetManager
 
-    private fun clearCompositionInternal() {
-        if (nativeStarted) {
-            RimeNativeBridge.clearComposition()
+    private fun loadEncryptedLearningFromVault() {
+        val v = vault ?: return
+        val raw = v.readEncrypted(LEARNED_VAULT_KEY) ?: return
+        try {
+            fallback.importLearnedFreqsJson(raw.decodeToString())
+        } finally {
+            DataShredder.wipeBytes(raw)
         }
+    }
+
+    private fun persistEncryptedLearningAsync() {
+        val v = vault ?: return
+        bgScope.launch {
+            val bytes = fallback.exportLearnedFreqsJson().encodeToByteArray()
+            try {
+                v.writeEncrypted(LEARNED_VAULT_KEY, bytes)
+            } finally {
+                DataShredder.wipeBytes(bytes)
+            }
+        }
+    }
+
+    private fun clearCompositionInternal() {
+        if (nativeStarted) RimeNativeBridge.clearComposition()
         composingBuffer.clear()
         selectedT9Syllable = null
+        currentAssociations = emptyList()
         publishState()
     }
 
     private fun publishState() {
         val raw = composingBuffer.toString()
-        val (cands, syllables) = fallback.decode(raw, activeSchema, selectedT9Syllable)
+        val (cands, syllables) = fallback.decode(
+            buffer = raw,
+            schema = activeSchema,
+            selectedT9Syllable = selectedT9Syllable,
+            applyLearnedBoost = !incognitoMode,
+        )
+        val preeditStr = selectedT9Syllable ?: raw
+        val displayPreedit = if (selectedT9Syllable != null) {
+            selectedT9Syllable!!
+        } else {
+            fallback.formatSpacedPreedit(raw, activeSchema)
+        }
         _snapshot.value = EngineSnapshot(
             schema = activeSchema,
-            preedit = selectedT9Syllable ?: raw,
+            preedit = preeditStr,
+            displayPreedit = displayPreedit,
             candidates = cands,
+            associations = if (preeditStr.isEmpty()) currentAssociations else emptyList(),
             t9Syllables = syllables,
             selectedT9Syllable = selectedT9Syllable,
             isNativeLibrimeActive = nativeStarted,
             isIncognitoLocked = incognitoMode,
+            loadedWordCount = fallback.loadedWordCount,
         )
     }
 
     companion object {
         private const val KEY_BACKSPACE = 0xff08
+        private const val LEARNED_VAULT_KEY = "silentink_learned_freqs.enc"
     }
 }

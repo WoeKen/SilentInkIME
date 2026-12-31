@@ -1,0 +1,476 @@
+package io.silentink.ime.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Draw
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.OpenWith
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.silentink.ime.privacy.EditorAction
+import io.silentink.ime.rime.CandidateItem
+import kotlinx.coroutines.delay
+
+/**
+ * Clean 2x4 tool drawer keeping the main keyboard toolbar ultra-minimal and airy.
+ */
+@Composable
+fun MoreToolsPanel(
+    incognitoActive: Boolean,
+    schemaBadge: String,
+    modeLabel: String,
+    palette: KeyboardPalette,
+    onAction: (KeyboardAction) -> Unit,
+) {
+    var shredArmed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(shredArmed) {
+        if (shredArmed) {
+            delay(2_500L)
+            shredArmed = false
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(216.dp)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ToolGridTile(
+                icon = Icons.Rounded.Draw,
+                label = "离线手写",
+                palette = palette,
+                modifier = Modifier.weight(1f),
+            ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.HANDWRITING)) }
+
+            ToolGridTile(
+                icon = Icons.Rounded.OpenWith,
+                label = "文本编辑",
+                palette = palette,
+                modifier = Modifier.weight(1f),
+            ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.TEXT_EDIT)) }
+
+            ToolGridTile(
+                icon = Icons.Rounded.Keyboard,
+                label = "方案 · $schemaBadge",
+                palette = palette,
+                modifier = Modifier.weight(1f),
+            ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SCHEMA_PICKER)) }
+
+            ToolGridTile(
+                icon = Icons.Rounded.Tune,
+                label = modeLabel,
+                palette = palette,
+                modifier = Modifier.weight(1f),
+            ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SCHEMA_PICKER)) }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ToolGridTile(
+                icon = Icons.Rounded.Tag,
+                label = "符号大全",
+                palette = palette,
+                modifier = Modifier.weight(1f),
+            ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SYMBOLS)) }
+
+            ToolGridTile(
+                icon = Icons.Rounded.Security,
+                label = if (incognitoActive) "无痕：开" else "无痕：关",
+                accentTint = if (incognitoActive) palette.incognitoBadgeFg else null,
+                palette = palette,
+                modifier = Modifier.weight(1f),
+            ) { onAction(KeyboardAction.ToggleIncognito) }
+
+            ToolGridTile(
+                icon = Icons.Rounded.DeleteForever,
+                label = if (shredArmed) "再点粉碎" else "粉碎缓存",
+                accentTint = palette.dangerAccent,
+                highlighted = shredArmed,
+                palette = palette,
+                modifier = Modifier.weight(1f),
+            ) {
+                if (shredArmed) {
+                    shredArmed = false
+                    onAction(KeyboardAction.PanicShred)
+                    onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
+                } else {
+                    shredArmed = true
+                }
+            }
+
+            ToolGridTile(
+                icon = Icons.Rounded.Settings,
+                label = "完整设置",
+                palette = palette,
+                modifier = Modifier.weight(1f),
+            ) { onAction(KeyboardAction.OpenSettingsApp) }
+        }
+    }
+}
+
+@Composable
+private fun ToolGridTile(
+    icon: ImageVector,
+    label: String,
+    palette: KeyboardPalette,
+    modifier: Modifier = Modifier,
+    accentTint: Color? = null,
+    highlighted: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val bg = when {
+        highlighted -> palette.dangerAccent
+        else -> palette.keyBackground
+    }
+    val fg = when {
+        highlighted -> palette.accentKeyText
+        accentTint != null -> accentTint
+        else -> palette.keyText
+    }
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .clip(RoundedCornerShape(12.dp))
+            .background(bg)
+            .clickable(onClick = onClick)
+            .padding(6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(imageVector = icon, contentDescription = label, tint = fg, modifier = Modifier.size(22.dp))
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = label,
+            color = fg,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun ExpandedCandidatesPanel(
+    candidates: List<CandidateItem>,
+    palette: KeyboardPalette,
+    onAction: (KeyboardAction) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(216.dp)
+            .padding(8.dp),
+    ) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(4),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            itemsIndexed(candidates) { idx, item ->
+                Box(
+                    modifier = Modifier
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.keyBackground)
+                        .clickable {
+                            onAction(KeyboardAction.SelectCandidate(idx))
+                            onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = item.text,
+                        color = palette.keyText,
+                        fontSize = 16.sp,
+                        fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Clean standard 0-9 Numeric / Phone / Port keypad for non-password numeric fields.
+ */
+@Composable
+fun StandardNumberPad(
+    editorAction: EditorAction,
+    palette: KeyboardPalette,
+    onAction: (KeyboardAction) -> Unit,
+    onSwitchToStandardKeyboard: () -> Unit,
+) {
+    val radius = RoundedCornerShape(8.dp)
+    val rows = listOf(
+        listOf("1", "2", "3", "-"),
+        listOf("4", "5", "6", "+"),
+        listOf("7", "8", "9", "."),
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        rows.forEach { row ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                row.forEachIndexed { idx, label ->
+                    val isSideSym = idx == 3
+                    Box(
+                        modifier = Modifier
+                            .weight(if (isSideSym) 0.85f else 1f)
+                            .fillMaxSize()
+                            .clip(radius)
+                            .background(if (isSideSym) palette.actionKeyBackground else palette.keyBackground)
+                            .border(0.6.dp, palette.keyBorder, radius)
+                            .clickable { onAction(KeyboardAction.CommitDirect(label)) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            color = palette.keyText,
+                            fontSize = if (isSideSym) 18.sp else 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .clip(radius)
+                    .background(palette.actionKeyBackground)
+                    .clickable(onClick = onSwitchToStandardKeyboard),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "ABC", color = palette.keyText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .clip(radius)
+                    .background(palette.keyBackground)
+                    .border(0.6.dp, palette.keyBorder, radius)
+                    .clickable { onAction(KeyboardAction.CommitDirect("0")) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "0", color = palette.keyText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .clip(radius)
+                    .background(palette.actionKeyBackground)
+                    .clickable { onAction(KeyboardAction.Backspace) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "退格", color = palette.keyText, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(0.85f)
+                    .fillMaxSize()
+                    .clip(radius)
+                    .background(palette.accentKeyBackground)
+                    .clickable { onAction(KeyboardAction.Enter) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (editorAction == EditorAction.ENTER) "确认" else editorAction.label,
+                    color = palette.accentKeyText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Anti-shoulder-surfing randomized numeric keypad for PIN / numeric password fields.
+ */
+@Composable
+fun RandomizedPasswordNumpad(
+    sessionKey: Any,
+    editorAction: EditorAction,
+    palette: KeyboardPalette,
+    onAction: (KeyboardAction) -> Unit,
+    onSwitchToStandardKeyboard: () -> Unit,
+) {
+    var shuffleSeed by remember(sessionKey) { mutableIntStateOf(0) }
+    val digits = remember(sessionKey, shuffleSeed) { ('0'..'9').toList().shuffled() }
+    val radius = RoundedCornerShape(8.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "防肩窥随机数字键盘 · 屏幕保护已锁",
+                color = palette.incognitoBadgeFg,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "重新洗牌",
+                    color = palette.accentKeyBackground,
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable { shuffleSeed++ },
+                )
+                Text(
+                    text = "切全键盘",
+                    color = palette.keySubText,
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable(onClick = onSwitchToStandardKeyboard),
+                )
+            }
+        }
+
+        for (row in 0 until 3) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (col in 0 until 3) {
+                    val d = digits[row * 3 + col]
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clip(radius)
+                            .background(palette.keyBackground)
+                            .border(0.6.dp, palette.keyBorder, radius)
+                            .clickable { onAction(KeyboardAction.CommitDirect(d.toString())) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(text = d.toString(), color = palette.keyText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .clip(radius)
+                    .background(palette.actionKeyBackground)
+                    .clickable { onAction(KeyboardAction.Backspace) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "退格", color = palette.keyText, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .clip(radius)
+                    .background(palette.keyBackground)
+                    .border(0.6.dp, palette.keyBorder, radius)
+                    .clickable { onAction(KeyboardAction.CommitDirect(digits[9].toString())) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = digits[9].toString(), color = palette.keyText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .clip(radius)
+                    .background(palette.accentKeyBackground)
+                    .clickable { onAction(KeyboardAction.Enter) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (editorAction == EditorAction.ENTER) "确认" else editorAction.label,
+                    color = palette.accentKeyText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}

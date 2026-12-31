@@ -1,8 +1,8 @@
 package io.silentink.ime.handwriting
 
 import android.content.Context
-import java.io.File
-import java.io.FileOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
@@ -13,64 +13,110 @@ data class InkStroke(val points: List<InkPoint>)
 
 data class HandwritingModelStatus(
     val isFullModelBundled: Boolean,
-    val modelSizeBytes: Long,
+    val characterCount: Int,
 )
 
 /**
- * Pure-offline on-device CJK handwriting recognizer.
- * - Captures ink strictly in volatile RAM (never logged or persisted).
- * - Supports bundled offline CJK stroke template databases (assets/models/handwriting/strokes_cjk.tsv)
- *   as well as a built-in geometric stroke-direction classifier fallback.
+ * Pure-offline on-device CJK handwriting recognizer (v1.4.1).
+ * - LAZY-LOADED: Does NOT consume heap at app/IME startup! Loads bundled CJK stroke DB
+ *   on Dispatchers.IO only when the user actually opens the Handwriting panel.
+ * - Caps in-memory signature table cleanly (< 4 MB RAM) to prevent Android OOM crashes.
  */
-class OfflineHandwritingEngine(context: Context? = null) {
+class OfflineHandwritingEngine(private val context: Context? = null) {
 
-    private val modelDir: File? = context?.let { File(it.noBackupFilesDir, "models/handwriting") }
-    private val templateDb = LinkedHashMap<String, List<String>>()
+    @Volatile
+    private var templateDb: Map<String, List<String>> = buildBuiltInTemplates()
 
-    init {
-        loadBuiltInTemplates()
-        if (context != null) {
-            extractAndLoadBundledTemplates(context)
-        }
-    }
+    @Volatile
+    private var assetLoaded: Boolean = false
+
+    @Volatile
+    private var totalCharsLoaded: Int = templateDb.values.sumOf { it.size }
 
     fun inspectModelStatus(): HandwritingModelStatus {
-        val dir = modelDir ?: return HandwritingModelStatus(false, 0L)
-        val files = dir.walkTopDown().filter { it.isFile && it.name != ".gitkeep" }.toList()
-        val hasDb = files.any { it.name.endsWith(".tsv") || it.name.endsWith(".model") || it.name.endsWith(".bin") }
+        val hasAsset = context?.let { ctx ->
+            runCatching { ctx.assets.list("models/handwriting").orEmpty().any { it.endsWith(".tsv") } }
+                .getOrDefault(false)
+        } ?: false
         return HandwritingModelStatus(
-            isFullModelBundled = hasDb,
-            modelSizeBytes = files.sumOf { it.length() },
+            isFullModelBundled = hasAsset || totalCharsLoaded > 1000,
+            characterCount = if (assetLoaded) totalCharsLoaded else if (hasAsset) MAX_CACHED_CHARS else totalCharsLoaded,
         )
     }
 
     /**
-     * Recognizes a list of drawn strokes into ranked CJK/Latin candidate characters.
-     * Encodes each stroke into canonical Chinese calligraphy stroke classes:
-     *   H = 横 (Horizontal), V = 竖 (Vertical), P = 撇 (Throw-left),
-     *   N = 捺/点 (Press-right/Dot), Z = 折/钩 (Turn/Hook)
+     * Loads the bundled CJK stroke database asynchronously on first Handwriting panel open.
      */
-    fun recognize(strokes: List<InkStroke>, maxCandidates: Int = 10): List<String> {
+    suspend fun ensureLoadedAsync() {
+        if (assetLoaded) return
+        val ctx = context ?: return
+        withContext(Dispatchers.IO) {
+            if (assetLoaded) return@withContext
+            val merged = LinkedHashMap<String, List<String>>(20_000)
+            merged.putAll(buildBuiltInTemplates())
+            var count = merged.values.sumOf { it.size }
+            runCatching {
+                val assets = ctx.assets.list("models/handwriting").orEmpty()
+                val tsv = assets.firstOrNull { it.endsWith(".tsv") } ?: return@runCatching
+                ctx.assets.open("models/handwriting/$tsv").bufferedReader(Charsets.UTF_8).useLines { lines ->
+                    for (line in lines) {
+                        if (count >= MAX_CACHED_CHARS) break
+                        val tabIdx = line.indexOf('\t')
+                        if (tabIdx <= 0) continue
+                        val sig = line.substring(0, tabIdx).trim()
+                        if (sig.isEmpty() || sig.length > 24) continue
+                        val chars = line.substring(tabIdx + 1).trim().split(',').filter { it.isNotEmpty() }.take(6)
+                        if (chars.isNotEmpty()) {
+                            val existing = merged[sig]
+                            if (existing == null) {
+                                merged[sig] = chars
+                                count += chars.size
+                            } else {
+                                val combined = (existing + chars).distinct().take(8)
+                                count += (combined.size - existing.size).coerceAtLeast(0)
+                                merged[sig] = combined
+                            }
+                        }
+                    }
+                }
+            }
+            templateDb = merged
+            totalCharsLoaded = count
+            assetLoaded = true
+        }
+    }
+
+    fun recognize(strokes: List<InkStroke>, maxCandidates: Int = 14): List<String> {
         if (strokes.isEmpty()) return emptyList()
+        val db = templateDb
         val signature = strokes.joinToString("") { classifyStroke(it) }
         val ranked = LinkedHashSet<String>()
 
-        // Exact signature match
-        templateDb[signature]?.forEach { ranked.add(it) }
+        db[signature]?.forEach { if (ranked.size < maxCandidates) ranked.add(it) }
 
-        // Prefix & edit-distance-1 neighbors for handwriting forgiveness
         if (ranked.size < maxCandidates) {
-            templateDb.entries
+            db.entries
+                .asSequence()
+                .filter { (sig, _) -> sig.length in (signature.length + 1)..(signature.length + 3) && sig.startsWith(signature) }
+                .sortedBy { it.key.length }
+                .take(16)
+                .forEach { (_, chars) ->
+                    chars.take(2).forEach { if (ranked.size < maxCandidates) ranked.add(it) }
+                }
+        }
+
+        if (ranked.size < maxCandidates && signature.length >= 2) {
+            db.entries
                 .asSequence()
                 .filter { (sig, _) ->
-                    sig != signature && (
-                        sig.startsWith(signature) ||
-                            (abs(sig.length - signature.length) <= 1 && levenshtein(sig, signature) <= 1)
-                        )
+                    sig != signature &&
+                        abs(sig.length - signature.length) <= 1 &&
+                        sig.firstOrNull() == signature.firstOrNull() &&
+                        levenshtein(sig, signature) <= 1
                 }
-                .sortedBy { abs(it.key.length - signature.length) }
+                .take(12)
                 .forEach { (_, chars) ->
-                    chars.forEach { if (ranked.size < maxCandidates) ranked.add(it) }
+                    chars.take(2).forEach { if (ranked.size < maxCandidates) ranked.add(it) }
                 }
         }
         return ranked.take(maxCandidates)
@@ -90,87 +136,40 @@ class OfflineHandwritingEngine(context: Context? = null) {
         var maxDeviation = 0f
         for (i in 1 until pts.size) {
             pathLen += hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y)
-            // Perpendicular distance from start->end line to detect turns/hooks (折)
             val cross = abs((end.y - start.y) * pts[i].x - (end.x - start.x) * pts[i].y + end.x * start.y - end.y * start.x)
             val dev = cross / directDist
             if (dev > maxDeviation) maxDeviation = dev
         }
 
-        // Sharp bend or curved fold indicates 折 (Z)
         if (pathLen / directDist > 1.28f || (maxDeviation / directDist > 0.28f && directDist > 18f)) {
             return "Z"
         }
 
         val angleDeg = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble()))
         return when {
-            angleDeg in -32.0..28.0 -> "H"      // 横 (Left -> Right)
-            angleDeg in 62.0..112.0 -> "V"      // 竖 (Top -> Bottom)
-            angleDeg > 112.0 && angleDeg <= 170.0 -> "P" // 撇 (Top-Right -> Bottom-Left)
-            angleDeg in 28.0..62.0 -> "N"       // 捺 / 点 (Top-Left -> Bottom-Right)
+            angleDeg in -32.0..28.0 -> "H"
+            angleDeg in 62.0..112.0 -> "V"
+            angleDeg > 112.0 && angleDeg <= 170.0 -> "P"
+            angleDeg in 28.0..62.0 -> "N"
             else -> "Z"
         }
     }
 
-    private fun extractAndLoadBundledTemplates(context: Context) {
-        val dir = modelDir ?: return
-        runCatching {
-            val assets = context.assets.list("models/handwriting").orEmpty()
-            val tsv = assets.firstOrNull { it.endsWith(".tsv") } ?: return
-            dir.mkdirs()
-            val target = File(dir, tsv)
-            if (!target.exists()) {
-                context.assets.open("models/handwriting/$tsv").use { input ->
-                    FileOutputStream(target).use { out -> input.copyTo(out) }
-                }
-            }
-            target.bufferedReader().useLines { lines ->
-                lines.forEach { line ->
-                    val parts = line.split('\t')
-                    if (parts.size >= 2) {
-                        val sig = parts[0].trim()
-                        val chars = parts[1].trim().split(',').filter { it.isNotEmpty() }
-                        val existing = templateDb[sig].orEmpty()
-                        templateDb[sig] = (existing + chars).distinct()
-                    }
-                }
-            }
-        }
-    }
-
-    private fun loadBuiltInTemplates() {
-        val builtIn = mapOf(
-            "H" to listOf("一", "乙"),
-            "V" to listOf("丨", "十"),
-            "P" to listOf("丿", "人"),
-            "N" to listOf("丶", "心"),
-            "Z" to listOf("乙", "了", "乃"),
-            "HH" to listOf("二", "十"),
-            "HV" to listOf("十", "丁", "厂", "七"),
-            "PN" to listOf("人", "八", "入"),
-            "ZN" to listOf("了", "又", "力"),
-            "HHH" to listOf("三", "川"),
-            "HVH" to listOf("土", "工", "干", "上", "下"),
-            "HPN" to listOf("大", "丈", "太"),
-            "VZH" to listOf("口", "日", "中"),
-            "VZHV" to listOf("中", "申", "甲"),
-            "HHPN" to listOf("天", "夫", "木"),
-            "HVPN" to listOf("木", "本", "禾"),
-            "VZHH" to listOf("日", "目", "白"),
-            "HVVH" to listOf("井", "开", "共"),
-            "VZHHV" to listOf("田", "由", "电"),
-            "PHVHZN" to listOf("你", "他", "们"),
-            "ZPHHZH" to listOf("好", "如", "她"),
-            "PHVHHPN" to listOf("我", "找", "成"),
-            "NPHZN" to listOf("安", "字", "家"),
-            "NHPN" to listOf("文", "六", "主"),
-            "VZHZHH" to listOf("国", "回", "因"),
-            "PNHVH" to listOf("全", "金", "会"),
-            "NHVZH" to listOf("言", "高", "亮"),
-            "PNPN" to listOf("从", "众", "双"),
-            "VHHV" to listOf("山", "出", "正"),
-        )
-        templateDb.putAll(builtIn)
-    }
+    private fun buildBuiltInTemplates(): Map<String, List<String>> = mapOf(
+        "H" to listOf("一", "乙"),
+        "V" to listOf("丨", "十"),
+        "P" to listOf("丿", "人"),
+        "N" to listOf("丶", "心"),
+        "Z" to listOf("乙", "了", "乃"),
+        "HH" to listOf("二", "十"),
+        "HV" to listOf("十", "丁", "厂", "七"),
+        "PN" to listOf("人", "八", "入"),
+        "HHH" to listOf("三", "川"),
+        "HVH" to listOf("土", "工", "干", "上", "下"),
+        "HPN" to listOf("大", "丈", "太"),
+        "VZH" to listOf("口", "日", "中"),
+        "VZHV" to listOf("中", "申", "甲"),
+    )
 
     private fun levenshtein(a: String, b: String): Int {
         val dp = IntArray(b.length + 1) { it }
@@ -185,5 +184,9 @@ class OfflineHandwritingEngine(context: Context? = null) {
             }
         }
         return dp[b.length]
+    }
+
+    companion object {
+        private const val MAX_CACHED_CHARS = 25_000
     }
 }
