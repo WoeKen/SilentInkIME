@@ -74,11 +74,12 @@ class FallbackOfflineEngine {
 
     fun loadBundledRimeIceDictsAsyncSafe(sharedDataDir: File, forceRebuildCache: Boolean = false) {
         if (fullDictLoaded && !forceRebuildCache) return
-        // Clean up legacy cache versions automatically so full A-Z index rebuilds cleanly
+        // Clean up legacy cache versions automatically so full A-Z + idiom index rebuilds cleanly
         runCatching {
             File(sharedDataDir, "rime_index_v2.bin").delete()
             File(sharedDataDir, "rime_index_v3.bin").delete()
             File(sharedDataDir, "rime_index_v4.bin").delete()
+            File(sharedDataDir, "rime_index_v5.bin").delete()
         }
         val cacheFile = File(sharedDataDir, BINARY_CACHE_NAME)
 
@@ -341,16 +342,53 @@ class FallbackOfflineEngine {
         }
 
         val variants = generateFuzzyVariants(query)
+        var exactTopWord: String? = null
         for (variant in variants) {
             val tag = if (variant == query) "" else "模糊"
-            snap.pinyinIndex[variant]?.take(36)?.forEach {
+            val hits = snap.pinyinIndex[variant]
+            if (variant == query && !hits.isNullOrEmpty() && exactTopWord == null) {
+                exactTopWord = hits.first().text
+            }
+            hits?.take(36)?.forEach {
                 addUnique(it.text, tag, rawBufferLen)
+            }
+        }
+
+        // Sogou-style 2-syllable prefix -> full 4-char idiom auto-completion:
+        // Works EVEN when the first 2 chars aren't a standalone word (e.g. "huashe" -> "画蛇添足", "shouzhu" -> "守株待兔", "yifan" -> "一帆风顺")!
+        if (query.length in 3..12) {
+            snap.assocIndex["~$query"]?.take(3)?.forEach { fullIdiom ->
+                addUnique(fullIdiom, "", rawBufferLen)
+            }
+        }
+        if (exactTopWord != null && exactTopWord.length == 2) {
+            snap.assocIndex[exactTopWord]?.asSequence()
+                ?.filter { it.length == 2 }
+                ?.take(2)
+                ?.forEach { tail ->
+                    addUnique(exactTopWord + tail, "", rawBufferLen)
+                }
+        }
+
+        val cleanlySegmentable = if (query.length >= 3) isCleanlySegmentable(snap, query) else true
+
+        // Prioritize exact 4-letter idiom initials (e.g. "yffs" -> "一帆风顺", "hstz" -> "画蛇添足", "whcl" -> "卧虎藏龙")
+        // BEFORE Beam Viterbi 2+2 fragments ("研发方式", "维护材料")!
+        if (query.length in 2..6 && !cleanlySegmentable) {
+            snap.initialsIndex[query]?.take(8)?.forEach {
+                addUnique(it.text, "", rawBufferLen)
+            }
+        }
+
+        // Sogou-style mixed idiom shorthand (e.g. "yifanfs" -> "一帆风顺", "huashetz" -> "画蛇添足", "guangmingzd" -> "光明正大")
+        if (query.length in 5..18 && !cleanlySegmentable) {
+            matchMixedIdiomShorthand(snap, query).forEach { idiom ->
+                addUnique(idiom, "", rawBufferLen)
             }
         }
 
         if (query.length in 3..32) {
             val beamSentences = beamViterbiDecode(snap, query, beamWidth = 5)
-            val cleanlySegmentable = isCleanlySegmentable(snap, query)
             if (cleanlySegmentable) {
                 // 1. Place top 3 full-sentence decodings first (e.g. 干嘛 + 干吗 variants)
                 beamSentences.take(3).forEach { sent ->
@@ -568,6 +606,50 @@ class FallbackOfflineEngine {
         return results.sortedByDescending { isCleanlySegmentable(snap, it) }.take(3)
     }
 
+    /**
+     * Sogou-style mixed full-pinyin + initials idiom matcher:
+     * e.g. "yifanfs" -> tokens ["yi","fan","f","s"] -> initials "yffs" -> "一帆风顺";
+     *      "huashetz" -> ["hua","she","t","z"] -> "hstz" -> "画蛇添足";
+     *      "guangmingzd" -> ["guang","ming","z","d"] -> "gmzd" -> "光明正大".
+     */
+    private fun matchMixedIdiomShorthand(snap: DictIndexSnapshot, query: String): List<String> {
+        val tokens = ArrayList<String>(6)
+        var i = 0
+        val n = query.length
+        while (i < n && tokens.size <= 5) {
+            var matched: String? = null
+            val maxLen = minOf(6, n - i)
+            for (len in maxLen downTo 2) {
+                val sub = query.substring(i, i + len)
+                if (sub in snap.validSyllables) {
+                    matched = sub
+                    break
+                }
+            }
+            if (matched != null) {
+                tokens.add(matched)
+                i += matched.length
+            } else if (i + 1 < n && (query.startsWith("zh", i) || query.startsWith("ch", i) || query.startsWith("sh", i))) {
+                tokens.add(query.substring(i, i + 2))
+                i += 2
+            } else {
+                tokens.add(query.substring(i, i + 1))
+                i += 1
+            }
+        }
+        if (tokens.size != 4) return emptyList()
+        val initials = buildString(4) { tokens.forEach { append(it[0]) } }
+        val candidates = snap.initialsIndex[initials] ?: return emptyList()
+        // Prefer 4-char idioms whose prefix matches the first 2 full syllables (if typed in full)
+        val firstTwo = if (tokens[0].length >= 2 && tokens[1].length >= 2) tokens[0] + tokens[1] else null
+        val firstTwoWords = firstTwo?.let { snap.pinyinIndex[it]?.map { w -> w.text }?.toSet() }
+        val ranked = candidates.filter { it.text.length == 4 }.sortedByDescending { item ->
+            val prefixBoost = if (firstTwoWords != null && item.text.substring(0, 2) in firstTwoWords) 10_000_000L else 0L
+            prefixBoost + item.weight.toLong()
+        }
+        return ranked.take(4).map { it.text }
+    }
+
     private fun beamViterbiDecode(
         snap: DictIndexSnapshot,
         query: String,
@@ -580,7 +662,7 @@ class FallbackOfflineEngine {
         for (i in 0 until n) {
             val currStates = beams[i]
             if (currStates.isEmpty()) continue
-            val maxSpan = minOf(n, i + 14)
+            val maxSpan = minOf(n, i + 24)
 
             for (j in (i + 1)..maxSpan) {
                 val sub = query.substring(i, j)
@@ -693,16 +775,18 @@ class FallbackOfflineEngine {
         isSingleInitial: Boolean,
     ): Double {
         val w = weight.coerceAtLeast(1).toDouble()
-        val baseLogP = if (word.length == 1) {
-            ln((w + 10.0) / 200_000_000.0)
-        } else {
-            ln((w + 80.0) / 1_500_000.0)
+        val baseLogP = when {
+            word.length == 1 -> ln((w + 10.0) / 200_000_000.0)
+            word.length == 4 -> ln((w + 600.0) / 1_500_000.0)
+            else -> ln((w + 80.0) / 1_500_000.0)
         }
         val boundaryPenalty = when {
             isSingleInitial -> -6.8
+            isInitial && word.length == 4 -> -2.8
             isInitial -> -4.2
             word.length == 1 -> -3.1
             word.length == 2 -> -1.6
+            word.length == 4 -> -0.35
             else -> -1.0
         }
         return baseLogP + boundaryPenalty
@@ -1074,16 +1158,18 @@ class FallbackOfflineEngine {
                 } else {
                     if (isCore) 500 else 100
                 }
-                if (weight < minWeight) continue
-
                 val syllables = rawPinyin.split(' ').filter { it.isNotEmpty() }
+                val isFourCharIdiom = isCore && word.length == 4 && syllables.size == 4
+                val effectiveMinWeight = if (isFourCharIdiom) minOf(minWeight, 400) else minWeight
+                if (weight < effectiveMinWeight) continue
+
                 if (syllables.size == 1 && syllables[0].all { it in 'a'..'z' }) {
                     val syl = syllables[0]
                     sylSet.add(syl)
                     if (isCore && word.length == 1 && weight >= 100_000) {
                         singleLetterMap.getOrPut(syl[0]) { ArrayList(16) }.add(WeightedWord(word, weight))
                     }
-                } else if (isCore && syllables.size in 2..4 && weight >= 12_000) {
+                } else if (isCore && ((isFourCharIdiom && weight >= 800) || (syllables.size in 2..3 && weight >= 12_000))) {
                     val initials = buildString(syllables.size) {
                         for (s in syllables) {
                             if (s.isNotEmpty() && s[0] in 'a'..'z') append(s[0])
@@ -1097,17 +1183,25 @@ class FallbackOfflineEngine {
                     }
                 }
 
-                // Full A-to-Z Next-Word Association graph (high-frequency everyday phrases across entire alphabet)
-                if (isCore && weight >= 20_000 && word.length in 2..4) {
-                    val p1 = word.substring(0, 1)
-                    val r1 = word.substring(1)
-                    val b1 = assocMap.getOrPut(p1) { ArrayList(4) }
-                    if (b1.size < 24) b1.add(WeightedWord(r1, weight))
+                // Full A-to-Z Next-Word Association graph + 4-char idiom 2+2 completion ("一帆" -> "风顺", "画蛇" -> "添足")
+                if (isCore && word.length in 2..4 && (weight >= 20_000 || (isFourCharIdiom && weight >= 3_000))) {
+                    if (weight >= 20_000) {
+                        val p1 = word.substring(0, 1)
+                        val r1 = word.substring(1)
+                        val b1 = assocMap.getOrPut(p1) { ArrayList(4) }
+                        if (b1.size < 24) b1.add(WeightedWord(r1, weight))
+                    }
                     if (word.length in 3..4) {
                         val p2 = word.substring(0, 2)
                         val r2 = word.substring(2)
                         val b2 = assocMap.getOrPut(p2) { ArrayList(4) }
                         if (b2.size < 16) b2.add(WeightedWord(r2, weight))
+                    }
+                    // Index 2-syllable pinyin prefix ("~huashe" -> "画蛇添足", "~shouzhu" -> "守株待兔") for instant idiom completion
+                    if (isFourCharIdiom && weight >= 3_000) {
+                        val pyPrefix2 = "~" + syllables[0] + syllables[1]
+                        val bp = assocMap.getOrPut(pyPrefix2) { ArrayList(3) }
+                        if (bp.size < 8) bp.add(WeightedWord(word, weight))
                     }
                 }
 
@@ -1461,7 +1555,7 @@ class FallbackOfflineEngine {
     )
 
     companion object {
-        private const val BINARY_CACHE_NAME = "rime_index_v5.bin"
-        private const val BINARY_CACHE_MAGIC = 0x53494B35 // "SIK5"
+        private const val BINARY_CACHE_NAME = "rime_index_v6.bin"
+        private const val BINARY_CACHE_MAGIC = 0x53494B36 // "SIK6"
     }
 }

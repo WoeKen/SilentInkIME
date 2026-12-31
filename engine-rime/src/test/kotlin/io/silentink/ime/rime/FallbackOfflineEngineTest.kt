@@ -153,6 +153,48 @@ class FallbackOfflineEngineTest {
 
             val (enMix, _) = engine.decode("github", InputSchema.PINYIN_26)
             assertTrue("Curated mixed English GitHub", enMix.any { it.text == "GitHub" })
+
+            // Comprehensive Idiom (成语) maturity tests:
+            // 1. Long 15-17 letter idioms inside sentences (previously broken by maxSpan=14!)
+            val (idiomLong1, _) = engine.decode("zhunizhengzhengrishang", InputSchema.PINYIN_26)
+            assertEquals("祝你蒸蒸日上", idiomLong1.first().text)
+            val (idiomLong2, _) = engine.decode("guangmingzhengda", InputSchema.PINYIN_26)
+            assertEquals("光明正大", idiomLong2.first().text)
+            val (idiomLong3, _) = engine.decode("jinshangtianhua", InputSchema.PINYIN_26)
+            assertEquals("锦上添花", idiomLong3.first().text)
+
+            // 2. 4-letter idiom initials (简拼) ranked #1 (previously missing or beaten by 2+2 fragments!)
+            val idiomInitials = mapOf(
+                "yffs" to "一帆风顺",
+                "hstz" to "画蛇添足",
+                "szdt" to "守株待兔",
+                "whcl" to "卧虎藏龙",
+                "bgsy" to "杯弓蛇影",
+                "kzqj" to "刻舟求剑",
+                "zlwm" to "指鹿为马",
+                "pfcz" to "破釜沉舟",
+            )
+            for ((code, expected) in idiomInitials) {
+                val (cands, _) = engine.decode(code, InputSchema.PINYIN_26)
+                assertTrue(
+                    "Idiom initial '$code' should surface '$expected' in top 3, got: ${cands.take(5).map { it.text }}",
+                    cands.take(3).any { it.text == expected },
+                )
+            }
+
+            // 3. Mixed idiom shorthand (半全拼+半简拼)
+            val (mix1, _) = engine.decode("yifanfs", InputSchema.PINYIN_26)
+            assertTrue("Mixed shorthand yifanfs -> 一帆风顺, got: ${mix1.take(4).map { it.text }}", mix1.take(3).any { it.text == "一帆风顺" })
+            val (mix2, _) = engine.decode("huashetz", InputSchema.PINYIN_26)
+            assertTrue("Mixed shorthand huashetz -> 画蛇添足, got: ${mix2.take(4).map { it.text }}", mix2.take(3).any { it.text == "画蛇添足" })
+            val (mix3, _) = engine.decode("guangmingzd", InputSchema.PINYIN_26)
+            assertTrue("Mixed shorthand guangmingzd -> 光明正大, got: ${mix3.take(4).map { it.text }}", mix3.take(3).any { it.text == "光明正大" })
+
+            // 4. 2-char prefix auto-completion to full 4-char idiom
+            val (pref1, _) = engine.decode("huashe", InputSchema.PINYIN_26)
+            assertTrue("Prefix huashe should auto-suggest 画蛇添足, got: ${pref1.take(5).map { it.text }}", pref1.take(5).any { it.text == "画蛇添足" })
+            val (pref2, _) = engine.decode("shouzhu", InputSchema.PINYIN_26)
+            assertTrue("Prefix shouzhu should auto-suggest 守株待兔, got: ${pref2.take(5).map { it.text }}", pref2.take(5).any { it.text == "守株待兔" })
         } finally {
             tempDir.deleteRecursively()
         }
