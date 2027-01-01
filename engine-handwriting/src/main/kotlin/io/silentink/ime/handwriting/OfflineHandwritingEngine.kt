@@ -1,13 +1,14 @@
 package io.silentink.ime.handwriting
 
 import android.content.Context
+import io.silentink.ime.privacy.CloudProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.hypot
 
-data class InkPoint(val x: Float, val y: Float)
+data class InkPoint(val x: Float, val y: Float, val t: Long = 0L)
 
 data class InkStroke(val points: List<InkPoint>)
 
@@ -24,14 +25,51 @@ data class HandwritingModelStatus(
  */
 class OfflineHandwritingEngine(private val context: Context? = null) {
 
+    private val cloudClient = CloudHandwritingClient()
+
     @Volatile
     private var templateDb: Map<String, List<String>> = buildBuiltInTemplates()
+
+    @Volatile
+    private var sortedSigIndex: Map<String, List<String>> = buildSortedSignatureIndex(templateDb)
 
     @Volatile
     private var assetLoaded: Boolean = false
 
     @Volatile
     private var totalCharsLoaded: Int = templateDb.values.sumOf { it.size }
+
+    fun clearCloudMemoryCache() {
+        cloudClient.clearMemoryCache()
+    }
+
+    /**
+     * Online neural handwriting recognition (Google Input Tools HTTPS-only, zero tracking, zero context).
+     * ONLY called when PrivacyConfig.canUseCloudHandwriting(fieldPolicy) is strictly true.
+     * Merges neural cloud candidates at the top with offline candidates as resilient fallback.
+     */
+    suspend fun recognizeWithCloud(
+        strokes: List<InkStroke>,
+        canvasWidth: Float,
+        canvasHeight: Float,
+        provider: CloudProvider,
+        offlineFallback: List<String>,
+        maxCandidates: Int = 14,
+    ): List<String> {
+        if (strokes.isEmpty()) return emptyList()
+        val cloud = cloudClient.recognize(
+            strokes = strokes,
+            canvasWidth = canvasWidth,
+            canvasHeight = canvasHeight,
+            provider = provider,
+            maxResults = maxCandidates,
+        )
+        if (cloud.isEmpty()) return offlineFallback
+        val merged = LinkedHashSet<String>(maxCandidates)
+        cloud.forEach { if (merged.size < maxCandidates) merged.add(it) }
+        offlineFallback.forEach { if (merged.size < maxCandidates) merged.add(it) }
+        return merged.toList()
+    }
 
     fun inspectModelStatus(): HandwritingModelStatus {
         val hasAsset = context?.let { ctx ->
@@ -81,6 +119,7 @@ class OfflineHandwritingEngine(private val context: Context? = null) {
                 }
             }
             templateDb = merged
+            sortedSigIndex = buildSortedSignatureIndex(merged)
             totalCharsLoaded = count
             assetLoaded = true
         }
@@ -92,8 +131,23 @@ class OfflineHandwritingEngine(private val context: Context? = null) {
         val signature = strokes.joinToString("") { classifyStroke(it) }
         val ranked = LinkedHashSet<String>()
 
+        // Spatial bonus for 2-stroke cross ("十") even if written vertical-first ("VH" 倒插笔)
+        if (strokes.size == 2 && (signature == "HV" || signature == "VH")) {
+            if (strokesIntersectNearMiddle(strokes[0], strokes[1])) {
+                ranked.add("十")
+            }
+        }
+
+        // 1. Exact stroke-order match
         db[signature]?.forEach { if (ranked.size < maxCandidates) ranked.add(it) }
 
+        // 2. Stroke-order-tolerant match (倒插笔 / bag-of-strokes) for 2..12 stroke characters
+        if (ranked.size < maxCandidates && signature.length in 2..12) {
+            val sortedKey = signature.toCharArray().sorted().joinToString("")
+            sortedSigIndex[sortedKey]?.forEach { if (ranked.size < maxCandidates) ranked.add(it) }
+        }
+
+        // 3. Prefix completion (user is mid-character)
         if (ranked.size < maxCandidates) {
             db.entries
                 .asSequence()
@@ -105,21 +159,56 @@ class OfflineHandwritingEngine(private val context: Context? = null) {
                 }
         }
 
+        // 4. Fuzzy Levenshtein tolerance (allows 1 error for short chars, up to 2 for 5+ stroke chars)
         if (ranked.size < maxCandidates && signature.length >= 2) {
+            val maxDist = if (signature.length >= 5) 2 else 1
             db.entries
                 .asSequence()
                 .filter { (sig, _) ->
                     sig != signature &&
-                        abs(sig.length - signature.length) <= 1 &&
-                        sig.firstOrNull() == signature.firstOrNull() &&
-                        levenshtein(sig, signature) <= 1
+                        abs(sig.length - signature.length) <= maxDist &&
+                        (sig.firstOrNull() == signature.firstOrNull() || sig.lastOrNull() == signature.lastOrNull()) &&
+                        levenshtein(sig, signature) <= maxDist
                 }
-                .take(12)
+                .take(14)
                 .forEach { (_, chars) ->
                     chars.take(2).forEach { if (ranked.size < maxCandidates) ranked.add(it) }
                 }
         }
         return ranked.take(maxCandidates)
+    }
+
+    private fun buildSortedSignatureIndex(source: Map<String, List<String>>): Map<String, List<String>> {
+        val index = HashMap<String, MutableList<String>>(source.size)
+        for ((sig, chars) in source) {
+            if (sig.length !in 2..12) continue
+            val key = sig.toCharArray().sorted().joinToString("")
+            val bucket = index.getOrPut(key) { ArrayList(6) }
+            for (c in chars) {
+                if (bucket.size >= 8) break
+                if (c !in bucket) bucket.add(c)
+            }
+        }
+        return index
+    }
+
+    private fun strokesIntersectNearMiddle(a: InkStroke, b: InkStroke): Boolean {
+        val aXs = a.points.map { it.x }
+        val aYs = a.points.map { it.y }
+        val bXs = b.points.map { it.x }
+        val bYs = b.points.map { it.y }
+        val aMinX = aXs.minOrNull() ?: return false
+        val aMaxX = aXs.maxOrNull() ?: return false
+        val aMinY = aYs.minOrNull() ?: return false
+        val aMaxY = aYs.maxOrNull() ?: return false
+        val bMinX = bXs.minOrNull() ?: return false
+        val bMaxX = bXs.maxOrNull() ?: return false
+        val bMinY = bYs.minOrNull() ?: return false
+        val bMaxY = bYs.maxOrNull() ?: return false
+
+        val xOverlap = aMinX <= bMaxX && bMinX <= aMaxX
+        val yOverlap = aMinY <= bMaxY && bMinY <= aMaxY
+        return xOverlap && yOverlap
     }
 
     internal fun classifyStroke(stroke: InkStroke): String {

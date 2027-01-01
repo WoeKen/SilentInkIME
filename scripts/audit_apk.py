@@ -64,11 +64,12 @@ AUDIT_SELF_ALLOWLIST = {
 }
 
 # The ONLY files permitted to use JDK java.net.URL / HttpsURLConnection
-# (strictly audited HTTPS-only allowlisted endpoints: GitHub Releases, Rime Ice dicts, Google Input Tools)
+# (strictly audited HTTPS-only allowlisted endpoints: GitHub Releases, Rime Ice dicts, Google Input Tools, Cloud Voice)
 UPDATER_NETWORK_ALLOWLIST = {
     "ReleaseUpdater.kt",
     "DictPackUpdater.kt",
     "CloudPinyinClient.kt",
+    "CloudHandwritingClient.kt",
     "CloudVoiceClient.kt",
 }
 
@@ -116,6 +117,17 @@ def audit_source_tree() -> list[str]:
             errors.append("[CLOUD] CloudPinyinClient.kt must enforce strict ASCII-only pinyin regex sanitization")
         if '"www.google.cn"' not in cloud_text or '"inputtools.google.com"' not in cloud_text:
             errors.append("[CLOUD] CloudPinyinClient.kt must keep hardcoded Google Input Tools host allowlist")
+
+    # Verify CloudHandwritingClient.kt enforces HTTPS-only, Google Input Tools host allowlist & empty pre_context
+    cloud_hw_file = ROOT / "engine-handwriting" / "src" / "main" / "kotlin" / "io" / "silentink" / "ime" / "handwriting" / "CloudHandwritingClient.kt"
+    if cloud_hw_file.exists():
+        chw_text = cloud_hw_file.read_text(encoding="utf-8", errors="ignore")
+        if "HttpsURLConnection" not in chw_text:
+            errors.append("[CLOUD_HW] CloudHandwritingClient.kt must enforce HttpsURLConnection")
+        if '"www.google.cn"' not in chw_text or '"inputtools.google.com"' not in chw_text:
+            errors.append("[CLOUD_HW] CloudHandwritingClient.kt must keep hardcoded Google Input Tools host allowlist")
+        if '"pre_context":""' not in chw_text:
+            errors.append("[CLOUD_HW] CloudHandwritingClient.kt must enforce empty pre_context (zero text context leakage)")
 
     # Verify CloudVoiceClient.kt enforces HTTPS-only & RAM WAV zero-wipe
     cloud_voice_file = ROOT / "engine-voice" / "src" / "main" / "kotlin" / "io" / "silentink" / "ime" / "voice" / "CloudVoiceClient.kt"

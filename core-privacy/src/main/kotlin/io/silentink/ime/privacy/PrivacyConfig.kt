@@ -110,6 +110,15 @@ data class PrivacyConfig(
     }
 
     /**
+     * Hard privacy fence for online/cloud neural handwriting recognition:
+     * Uses the exact same strict fence as cloud pinyin — NEVER transmits ink traces in incognito mode,
+     * password fields, email/ASCII fields, browser private boxes, or any of the 42+ isolated apps.
+     */
+    fun canUseCloudHandwriting(fieldPolicy: FieldPrivacyPolicy): Boolean {
+        return canUseCloudCandidate(fieldPolicy)
+    }
+
+    /**
      * Hard privacy fence for online/cloud voice recognition:
      * NEVER transmits audio in incognito mode, password fields, browser private boxes,
      * or any of the 42+ isolated GFW/E2EE/vault apps — forces 100% on-device offline SenseVoice!

@@ -705,7 +705,7 @@ private fun subPanelTitle(panel: KeyboardPanel): String = when (panel) {
     KeyboardPanel.EMOJI -> "表情"
     KeyboardPanel.SYMBOLS -> "符号"
     KeyboardPanel.VOICE -> "智能语音"
-    KeyboardPanel.HANDWRITING -> "离线手写"
+    KeyboardPanel.HANDWRITING -> "手写输入"
     KeyboardPanel.SCHEMA_PICKER -> "输入方案"
     KeyboardPanel.TEXT_EDIT -> "文本编辑"
     KeyboardPanel.NUMBER_PAD -> "数字键盘"

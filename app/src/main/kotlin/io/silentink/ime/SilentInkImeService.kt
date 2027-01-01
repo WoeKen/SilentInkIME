@@ -96,6 +96,7 @@ class SilentInkImeService :
     private val fieldPolicy = MutableStateFlow(FieldPrivacyPolicy())
     private val selectingMode = MutableStateFlow(false)
     private val handwritingCandidates = MutableStateFlow<List<String>>(emptyList())
+    private val handwritingCloudFetching = MutableStateFlow(false)
     private val toolbarNotice = MutableStateFlow<String?>(null)
     private val undoDeleteBuffer = MutableStateFlow<String?>(null)
     private val otpSuggestion = MutableStateFlow<OtpSuggestion?>(null)
@@ -105,6 +106,7 @@ class SilentInkImeService :
     private var lastSelfEditUptimeMs: Long = 0L
     private var backConsumedOnDown: Boolean = false
     private var noticeJob: Job? = null
+    private var handwritingJob: Job? = null
     private var currentComposeView: ComposeView? = null
     private val actionQueue = Channel<KeyboardAction>(Channel.UNLIMITED)
 
@@ -121,6 +123,9 @@ class SilentInkImeService :
                 app.clipboardManager.onScreenOff(privacyCfg)
                 app.voiceEngine.cancelAndShred()
                 app.rimeEngine.clearCloudMemoryCache()
+                app.handwritingEngine.clearCloudMemoryCache()
+                handwritingJob?.cancel()
+                handwritingCloudFetching.value = false
                 handwritingCandidates.value = emptyList()
                 undoDeleteBuffer.value = null
                 otpSuggestion.value = null
@@ -219,6 +224,7 @@ class SilentInkImeService :
                 val clipEntries by app.clipboardManager.entries.collectAsState()
                 val voiceState by app.voiceEngine.state.collectAsState()
                 val hwCandidates by handwritingCandidates.collectAsState()
+                val hwCloudFetching by handwritingCloudFetching.collectAsState()
                 val notice by toolbarNotice.collectAsState()
                 val undoPreview by undoDeleteBuffer.collectAsState()
                 val activeOtp by otpSuggestion.collectAsState()
@@ -237,6 +243,8 @@ class SilentInkImeService :
                     clipboardEntries = clipEntries,
                     voiceState = voiceState,
                     handwritingCandidates = hwCandidates,
+                    handwritingCloudActive = settings.privacy.canUseCloudHandwriting(policy),
+                    handwritingCloudFetching = hwCloudFetching,
                     statusNotice = notice,
                     undoDeletePreview = undoPreview,
                     otpSuggestion = activeOtp,
@@ -781,6 +789,8 @@ class SilentInkImeService :
                     app.voiceEngine.cancelAndShred()
                 }
                 if (action.panel != KeyboardPanel.HANDWRITING) {
+                    handwritingJob?.cancel()
+                    handwritingCloudFetching.value = false
                     handwritingCandidates.value = emptyList()
                 }
                 if (action.panel == KeyboardPanel.CLIPBOARD) {
@@ -819,6 +829,9 @@ class SilentInkImeService :
                         )
                     }
                     val newPrivacy = app.settingsStore.settings.value.privacy
+                    if (nextIncognito) {
+                        app.handwritingEngine.clearCloudMemoryCache()
+                    }
                     applyFlagSecurePolicy(newPrivacy.shouldApplyFlagSecure(policy))
                     val allowCloud = newPrivacy.canUseCloudCandidate(policy)
                     serviceScope.launch {
@@ -844,6 +857,9 @@ class SilentInkImeService :
                 app.clipboardManager.shredAll()
                 wipeSystemClipboard()
                 app.voiceEngine.cancelAndShred()
+                app.handwritingEngine.clearCloudMemoryCache()
+                handwritingJob?.cancel()
+                handwritingCloudFetching.value = false
                 handwritingCandidates.value = emptyList()
                 undoDeleteBuffer.value = null
                 serviceScope.launch {
@@ -887,12 +903,49 @@ class SilentInkImeService :
             is KeyboardAction.VoiceCancel -> app.voiceEngine.cancelAndShred()
 
             is KeyboardAction.HandwritingRecognize -> {
-                serviceScope.launch(Dispatchers.Default) {
-                    handwritingCandidates.value = app.handwritingEngine.recognize(action.strokes)
+                handwritingJob?.cancel()
+                val strokes = action.strokes
+                if (strokes.isEmpty()) {
+                    handwritingCloudFetching.value = false
+                    handwritingCandidates.value = emptyList()
+                } else {
+                    val privacy = app.settingsStore.settings.value.privacy
+                    val allowCloud = privacy.canUseCloudHandwriting(fieldPolicy.value)
+                    val provider = privacy.cloudProvider
+                    handwritingJob = serviceScope.launch {
+                        // Stage 1: Instant 0ms offline preview (works 100% offline & in isolated/incognito apps)
+                        val offline = withContext(Dispatchers.Default) {
+                            app.handwritingEngine.recognize(strokes)
+                        }
+                        if (offline.isNotEmpty() || !allowCloud) {
+                            handwritingCandidates.value = offline
+                        }
+                        // Stage 2: Debounced (160ms) HTTPS neural cloud handwriting when privacy fence allows
+                        if (allowCloud) {
+                            handwritingCloudFetching.value = true
+                            try {
+                                delay(160L)
+                                val merged = app.handwritingEngine.recognizeWithCloud(
+                                    strokes = strokes,
+                                    canvasWidth = action.canvasWidth,
+                                    canvasHeight = action.canvasHeight,
+                                    provider = provider,
+                                    offlineFallback = offline,
+                                )
+                                handwritingCandidates.value = merged
+                            } finally {
+                                handwritingCloudFetching.value = false
+                            }
+                        } else {
+                            handwritingCloudFetching.value = false
+                        }
+                    }
                 }
             }
 
             is KeyboardAction.HandwritingClear -> {
+                handwritingJob?.cancel()
+                handwritingCloudFetching.value = false
                 handwritingCandidates.value = emptyList()
             }
 

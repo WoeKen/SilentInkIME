@@ -89,5 +89,20 @@ class PrivacyFenceTest {
                 FieldPrivacyPolicy(packageName = "org.telegram.messenger", isHighSensitivityApp = true, forceIncognito = true),
             ),
         )
+
+        // Cloud handwriting fence verification
+        assertTrue("Cloud handwriting allowed in everyday non-incognito app", dailyCloudConfig.canUseCloudHandwriting(everydayField))
+        assertFalse("Cloud handwriting blocked in incognito", dailyCloudConfig.copy(incognitoMode = true).canUseCloudHandwriting(everydayField))
+        assertFalse("Cloud handwriting blocked when provider OFF", dailyCloudConfig.copy(cloudProvider = CloudProvider.OFF).canUseCloudHandwriting(everydayField))
+        assertFalse(
+            "Cloud handwriting blocked in password field",
+            dailyCloudConfig.canUseCloudHandwriting(everydayField.copy(isPasswordField = true)),
+        )
+        assertFalse(
+            "Cloud handwriting blocked in Telegram",
+            dailyCloudConfig.canUseCloudHandwriting(
+                FieldPrivacyPolicy(packageName = "org.telegram.messenger", isHighSensitivityApp = true, forceIncognito = true),
+            ),
+        )
     }
 }

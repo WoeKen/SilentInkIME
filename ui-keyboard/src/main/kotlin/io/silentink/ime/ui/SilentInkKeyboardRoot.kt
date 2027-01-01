@@ -65,6 +65,8 @@ fun SilentInkKeyboardRoot(
     clipboardEntries: List<ClipboardEntry>,
     voiceState: VoiceUiState,
     handwritingCandidates: List<String>,
+    handwritingCloudActive: Boolean = false,
+    handwritingCloudFetching: Boolean = false,
     statusNotice: String?,
     undoDeletePreview: String? = null,
     otpSuggestion: OtpSuggestion? = null,
@@ -240,6 +242,8 @@ fun SilentInkKeyboardRoot(
 
                             KeyboardPanel.HANDWRITING -> OfflineHandwritingPanel(
                                 candidates = handwritingCandidates,
+                                cloudActive = handwritingCloudActive,
+                                cloudFetching = handwritingCloudFetching,
                                 palette = palette,
                                 onAction = dispatchWithFeedback,
                             )

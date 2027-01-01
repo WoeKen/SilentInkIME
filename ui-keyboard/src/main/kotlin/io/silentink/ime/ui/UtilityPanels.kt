@@ -1,6 +1,7 @@
 package io.silentink.ime.ui
 
 import android.content.res.Configuration
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -49,11 +50,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -523,11 +527,16 @@ fun OfflineVoicePanel(
 @Composable
 fun OfflineHandwritingPanel(
     candidates: List<String>,
+    cloudActive: Boolean = false,
+    cloudFetching: Boolean = false,
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
     val strokes = remember { mutableStateListOf<InkStroke>() }
     var activeStrokePoints by remember { mutableStateOf<List<InkPoint>>(emptyList()) }
+    var strokeSessionStartMs by remember { mutableStateOf(0L) }
+    var canvasWidth by remember { mutableStateOf(400f) }
+    var canvasHeight by remember { mutableStateOf(200f) }
 
     Column(
         modifier = Modifier
@@ -535,38 +544,70 @@ fun OfflineHandwritingPanel(
             .height(adaptivePanelHeight())
             .padding(6.dp),
     ) {
-        // Candidate strip for recognized handwritten characters
+        // Candidate strip for recognized handwritten characters / phrases
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(34.dp)
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .height(36.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (candidates.isEmpty()) {
-                Text(
-                    text = "端侧离线手写区：请在下方书写生僻字或汉字（绝不落盘）",
-                    color = palette.keySubText,
-                    fontSize = 11.sp,
-                )
-            } else {
-                candidates.forEach { ch ->
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(palette.keyBackground)
-                            .clickable {
-                                onAction(KeyboardAction.CommitDirect(ch))
-                                strokes.clear()
-                                activeStrokePoints = emptyList()
-                                onAction(KeyboardAction.HandwritingClear)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                    ) {
-                        Text(text = ch, color = palette.keyText, fontSize = 17.sp)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (candidates.isEmpty()) {
+                    Text(
+                        text = if (cloudActive) {
+                            "☁ 云手写已就绪 · 支持连笔、倒插笔、多字连写"
+                        } else {
+                            "纯离线手写 · 隐私围栏已锁定本地（支持生僻字与倒插笔）"
+                        },
+                        color = if (cloudActive) palette.accentKeyBackground.copy(alpha = 0.88f) else palette.keySubText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    candidates.forEachIndexed { idx, ch ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (idx == 0) palette.accentKeyBackground.copy(alpha = 0.16f)
+                                    else palette.keyBackground,
+                                )
+                                .clickable {
+                                    onAction(KeyboardAction.CommitDirect(ch))
+                                    strokes.clear()
+                                    activeStrokePoints = emptyList()
+                                    strokeSessionStartMs = 0L
+                                    onAction(KeyboardAction.HandwritingClear)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                        ) {
+                            Text(
+                                text = ch,
+                                color = if (idx == 0) palette.accentKeyBackground else palette.keyText,
+                                fontSize = if (ch.length >= 3) 14.5.sp else 17.sp,
+                                fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
+            }
+            if (cloudFetching) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "☁ 识别中",
+                    color = palette.accentKeyBackground,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium,
+                )
             }
         }
 
@@ -576,7 +617,7 @@ fun OfflineHandwritingPanel(
             modifier = Modifier.fillMaxSize(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Drawing canvas
+            // Smooth calligraphy Bezier drawing canvas with subtle dashed writing guides
             Box(
                 modifier = Modifier
                     .weight(4f)
@@ -584,56 +625,129 @@ fun OfflineHandwritingPanel(
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.keyBackground)
                     .border(1.dp, palette.keyBorder, RoundedCornerShape(10.dp))
+                    .onSizeChanged { size ->
+                        if (size.width > 0 && size.height > 0) {
+                            canvasWidth = size.width.toFloat()
+                            canvasHeight = size.height.toFloat()
+                        }
+                    }
                     .pointerInput(Unit) {
                         detectDragGestures(
                             onDragStart = { start ->
-                                activeStrokePoints = listOf(InkPoint(start.x, start.y))
+                                val now = SystemClock.uptimeMillis()
+                                if (strokes.isEmpty()) {
+                                    strokeSessionStartMs = now
+                                }
+                                val relT = (now - strokeSessionStartMs).coerceAtLeast(0L)
+                                activeStrokePoints = listOf(InkPoint(start.x, start.y, relT))
                             },
                             onDrag = { change, _ ->
                                 if (activeStrokePoints.size < 200) {
-                                    activeStrokePoints = activeStrokePoints + InkPoint(change.position.x, change.position.y)
+                                    val relT = (SystemClock.uptimeMillis() - strokeSessionStartMs).coerceAtLeast(0L)
+                                    activeStrokePoints = activeStrokePoints + InkPoint(change.position.x, change.position.y, relT)
                                 }
                             },
                             onDragEnd = {
-                                if (activeStrokePoints.size >= 2 && strokes.size < 40) {
-                                    strokes.add(InkStroke(activeStrokePoints))
-                                    onAction(KeyboardAction.HandwritingRecognize(strokes.toList()))
+                                if (activeStrokePoints.isNotEmpty() && strokes.size < 40) {
+                                    val finalized = if (activeStrokePoints.size == 1) {
+                                        val p0 = activeStrokePoints.first()
+                                        listOf(p0, InkPoint(p0.x + 1.5f, p0.y + 1.5f, p0.t + 15L))
+                                    } else {
+                                        activeStrokePoints
+                                    }
+                                    strokes.add(InkStroke(finalized))
+                                    onAction(
+                                        KeyboardAction.HandwritingRecognize(
+                                            strokes = strokes.toList(),
+                                            canvasWidth = canvasWidth,
+                                            canvasHeight = canvasHeight,
+                                        ),
+                                    )
                                 }
+                                activeStrokePoints = emptyList()
+                            },
+                            onDragCancel = {
                                 activeStrokePoints = emptyList()
                             },
                         )
                     },
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
+                    // Subtle writing guide lines (center horizontal & vertical)
+                    val guideColor = palette.keyBorder.copy(alpha = 0.42f)
+                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
+                    drawLine(
+                        color = guideColor,
+                        start = Offset(12f, size.height / 2f),
+                        end = Offset(size.width - 12f, size.height / 2f),
+                        strokeWidth = 1.2f,
+                        pathEffect = dashEffect,
+                    )
+                    drawLine(
+                        color = guideColor,
+                        start = Offset(size.width / 2f, 10f),
+                        end = Offset(size.width / 2f, size.height - 10f),
+                        strokeWidth = 1.2f,
+                        pathEffect = dashEffect,
+                    )
+
                     val all = strokes + if (activeStrokePoints.size > 1) listOf(InkStroke(activeStrokePoints)) else emptyList()
                     all.forEach { stroke ->
-                        if (stroke.points.size > 1) {
+                        val pts = stroke.points
+                        if (pts.size > 1) {
                             val path = Path().apply {
-                                moveTo(stroke.points.first().x, stroke.points.first().y)
-                                for (i in 1 until stroke.points.size) {
-                                    lineTo(stroke.points[i].x, stroke.points[i].y)
+                                moveTo(pts[0].x, pts[0].y)
+                                for (i in 1 until pts.size - 1) {
+                                    val midX = (pts[i].x + pts[i + 1].x) * 0.5f
+                                    val midY = (pts[i].y + pts[i + 1].y) * 0.5f
+                                    quadraticTo(pts[i].x, pts[i].y, midX, midY)
                                 }
+                                lineTo(pts.last().x, pts.last().y)
                             }
+                            // Soft ink halo + crisp smooth core stroke
+                            drawPath(
+                                path = path,
+                                color = palette.accentKeyBackground.copy(alpha = 0.16f),
+                                style = Stroke(width = 11.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                            )
                             drawPath(
                                 path = path,
                                 color = palette.accentKeyBackground,
-                                style = Stroke(width = 7f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                style = Stroke(width = 6.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
                             )
                         }
                     }
                 }
             }
 
-            // Right control column
+            // Right control column: 撤笔 | 清空 | 退格 | 返回
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
+                EditActionTile("撤笔", palette, RoundedCornerShape(8.dp), Modifier.weight(1f)) {
+                    if (strokes.isNotEmpty()) {
+                        strokes.removeAt(strokes.lastIndex)
+                        if (strokes.isEmpty()) {
+                            strokeSessionStartMs = 0L
+                            onAction(KeyboardAction.HandwritingClear)
+                        } else {
+                            onAction(
+                                KeyboardAction.HandwritingRecognize(
+                                    strokes = strokes.toList(),
+                                    canvasWidth = canvasWidth,
+                                    canvasHeight = canvasHeight,
+                                ),
+                            )
+                        }
+                    }
+                }
                 EditActionTile("清空", palette, RoundedCornerShape(8.dp), Modifier.weight(1f)) {
                     strokes.clear()
                     activeStrokePoints = emptyList()
+                    strokeSessionStartMs = 0L
                     onAction(KeyboardAction.HandwritingClear)
                 }
                 EditActionTile("退格", palette, RoundedCornerShape(8.dp), Modifier.weight(1f)) {
@@ -641,6 +755,9 @@ fun OfflineHandwritingPanel(
                 }
                 EditActionTile("返回", palette, RoundedCornerShape(8.dp), Modifier.weight(1f)) {
                     strokes.clear()
+                    activeStrokePoints = emptyList()
+                    strokeSessionStartMs = 0L
+                    onAction(KeyboardAction.HandwritingClear)
                     onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
                 }
             }

@@ -96,7 +96,7 @@ fun MoreToolsPanel(
 
             ToolGridTile(
                 icon = Icons.Rounded.Draw,
-                label = "离线手写",
+                label = "手写输入",
                 palette = palette,
                 modifier = Modifier.weight(1f),
             ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.HANDWRITING)) }

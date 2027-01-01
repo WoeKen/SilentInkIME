@@ -72,7 +72,11 @@ sealed interface KeyboardAction {
     data object VoiceStart : KeyboardAction
     data object VoiceStopAndRecognize : KeyboardAction
     data object VoiceCancel : KeyboardAction
-    data class HandwritingRecognize(val strokes: List<InkStroke>) : KeyboardAction
+    data class HandwritingRecognize(
+        val strokes: List<InkStroke>,
+        val canvasWidth: Float = 400f,
+        val canvasHeight: Float = 200f,
+    ) : KeyboardAction
     data object HandwritingClear : KeyboardAction
     data object OpenSettingsApp : KeyboardAction
     data object HideKeyboard : KeyboardAction
