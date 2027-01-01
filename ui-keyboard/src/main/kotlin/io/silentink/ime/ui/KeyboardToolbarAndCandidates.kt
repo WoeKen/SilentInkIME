@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Calculate
 import androidx.compose.material.icons.rounded.Close
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.rounded.EmojiEmotions
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Pin
@@ -38,6 +40,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -95,7 +98,8 @@ fun KeyboardToolbarAndCandidates(
             contentAlignment = Alignment.Center,
         ) {
             when {
-                snapshot.preedit.isNotEmpty() && !isPasswordMuted -> {
+                snapshot.preedit.isNotEmpty() && !isPasswordMuted &&
+                    (activePanel == KeyboardPanel.KEYBOARD || activePanel == KeyboardPanel.CANDIDATES_EXPANDED) -> {
                     Column(modifier = Modifier.fillMaxSize()) {
                         // Compact 18dp spaced syllable preedit strip
                         Row(
@@ -224,7 +228,119 @@ fun KeyboardToolbarAndCandidates(
                     }
                 }
 
-            mathSuggestion != null && !isPasswordMuted -> {
+            activePanel != KeyboardPanel.KEYBOARD && activePanel != KeyboardPanel.CANDIDATES_EXPANDED -> {
+                // Unified sub-panel navigation bar:
+                // Left: prominent "← <panel>" return pill; Right: contextual quick-switch + right-thumb ⌨ return + ⌄ hide
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.accentKeyBackground.copy(alpha = 0.14f))
+                            .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD)) }
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "返回键盘",
+                            tint = palette.accentKeyBackground,
+                            modifier = Modifier.size(17.dp),
+                        )
+                        Spacer(modifier = Modifier.width(5.dp))
+                        Text(
+                            text = subPanelTitle(activePanel),
+                            color = palette.accentKeyBackground,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        when (activePanel) {
+                            KeyboardPanel.CLIPBOARD -> {
+                                SubPanelQuickChip(
+                                    label = "粉碎全部",
+                                    textColor = palette.dangerAccent,
+                                    palette = palette,
+                                ) { onAction(KeyboardAction.ClipboardShredAll) }
+                            }
+
+                            KeyboardPanel.EMOJI -> {
+                                SubPanelQuickChip(
+                                    label = "符号",
+                                    textColor = palette.keyText,
+                                    palette = palette,
+                                ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SYMBOLS)) }
+                            }
+
+                            KeyboardPanel.SYMBOLS -> {
+                                SubPanelQuickChip(
+                                    label = "表情",
+                                    textColor = palette.keyText,
+                                    palette = palette,
+                                ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.EMOJI)) }
+                                SubPanelQuickChip(
+                                    label = "123",
+                                    textColor = palette.accentKeyBackground,
+                                    palette = palette,
+                                ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.NUMBER_PAD)) }
+                            }
+
+                            KeyboardPanel.NUMBER_PAD -> {
+                                SubPanelQuickChip(
+                                    label = "符号",
+                                    textColor = palette.keyText,
+                                    palette = palette,
+                                ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SYMBOLS)) }
+                            }
+
+                            KeyboardPanel.SCHEMA_PICKER,
+                            KeyboardPanel.HANDWRITING,
+                            KeyboardPanel.TEXT_EDIT,
+                            -> {
+                                SubPanelQuickChip(
+                                    label = "更多工具",
+                                    textColor = palette.keySubText,
+                                    palette = palette,
+                                ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.MORE_TOOLS)) }
+                            }
+
+                            else -> Unit
+                        }
+
+                        AiryToolbarIcon(
+                            icon = Icons.Rounded.Keyboard,
+                            description = "返回主键盘",
+                            active = true,
+                            palette = palette,
+                        ) {
+                            onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
+                        }
+
+                        AiryToolbarIcon(
+                            icon = Icons.Rounded.KeyboardArrowDown,
+                            description = "收起键盘",
+                            active = false,
+                            palette = palette,
+                        ) {
+                            onAction(KeyboardAction.HideKeyboard)
+                        }
+                    }
+                }
+            }
+
+            mathSuggestion != null && !isPasswordMuted && activePanel == KeyboardPanel.KEYBOARD -> {
                 // Offline inline calculator result bar (e.g. "128*36  =  4608")
                 Row(
                     modifier = Modifier
@@ -581,6 +697,44 @@ fun KeyboardToolbarAndCandidates(
 
 private fun togglePanel(current: KeyboardPanel, target: KeyboardPanel): KeyboardPanel {
     return if (current == target) KeyboardPanel.KEYBOARD else target
+}
+
+private fun subPanelTitle(panel: KeyboardPanel): String = when (panel) {
+    KeyboardPanel.MORE_TOOLS -> "更多工具"
+    KeyboardPanel.CLIPBOARD -> "剪贴板"
+    KeyboardPanel.EMOJI -> "表情"
+    KeyboardPanel.SYMBOLS -> "符号"
+    KeyboardPanel.VOICE -> "智能语音"
+    KeyboardPanel.HANDWRITING -> "离线手写"
+    KeyboardPanel.SCHEMA_PICKER -> "输入方案"
+    KeyboardPanel.TEXT_EDIT -> "文本编辑"
+    KeyboardPanel.NUMBER_PAD -> "数字键盘"
+    else -> "返回键盘"
+}
+
+@Composable
+private fun SubPanelQuickChip(
+    label: String,
+    textColor: Color,
+    palette: KeyboardPalette,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(9.dp))
+            .background(palette.actionKeyBackground)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = textColor,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
 }
 
 @Composable

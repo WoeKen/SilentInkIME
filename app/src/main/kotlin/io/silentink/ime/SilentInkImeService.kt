@@ -103,6 +103,7 @@ class SilentInkImeService :
     private var lastBurnedOtpCode: String? = null
     private var lastEmptySpaceTimestampMs: Long = 0L
     private var lastSelfEditUptimeMs: Long = 0L
+    private var backConsumedOnDown: Boolean = false
     private var noticeJob: Job? = null
     private var currentComposeView: ComposeView? = null
     private val actionQueue = Channel<KeyboardAction>(Channel.UNLIMITED)
@@ -286,11 +287,38 @@ class SilentInkImeService :
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        backConsumedOnDown = false
         app.voiceEngine.cancelAndShred()
         handwritingCandidates.value = emptyList()
         serviceScope.launch {
             app.rimeEngine.clearComposition()
         }
+    }
+
+    /**
+     * Sogou / Gboard standard Back navigation: when inside any sub-panel (More Tools, Emoji, Symbols,
+     * Clipboard, Voice, Handwriting, Schema Picker, Text Edit, Number Pad, Expanded Candidates),
+     * system Back gesture/key returns to the main keyboard first instead of closing the IME.
+     */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && event.repeatCount == 0 && isInputViewShown) {
+            if (activePanel.value != KeyboardPanel.KEYBOARD) {
+                backConsumedOnDown = true
+                app.voiceEngine.cancelAndShred()
+                handwritingCandidates.value = emptyList()
+                activePanel.value = KeyboardPanel.KEYBOARD
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_BACK && backConsumedOnDown) {
+            backConsumedOnDown = false
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     /**
@@ -751,6 +779,9 @@ class SilentInkImeService :
             is KeyboardAction.OpenPanel -> {
                 if (action.panel != KeyboardPanel.VOICE) {
                     app.voiceEngine.cancelAndShred()
+                }
+                if (action.panel != KeyboardPanel.HANDWRITING) {
+                    handwritingCandidates.value = emptyList()
                 }
                 if (action.panel == KeyboardPanel.CLIPBOARD) {
                     app.clipboardManager.purgeExpired()

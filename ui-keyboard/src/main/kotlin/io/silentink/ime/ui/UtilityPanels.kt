@@ -31,7 +31,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -84,32 +83,13 @@ fun ClipboardPanel(
             .height(adaptivePanelHeight())
             .padding(8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = if (burnAfterPaste) "纯内存剪贴板（阅后即焚已开 · 粘贴即抹除）" else "纯内存剪贴板（零落盘 · 敏感凭证与链接自动过滤）",
-                color = palette.keySubText,
-                fontSize = 11.sp,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "粉碎全部",
-                    color = palette.dangerAccent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable { onAction(KeyboardAction.ClipboardShredAll) },
-                )
-                Text(
-                    text = "返回",
-                    color = palette.accentKeyBackground,
-                    fontSize = 12.sp,
-                    modifier = Modifier.clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD)) },
-                )
-            }
-        }
+        Text(
+            text = if (burnAfterPaste) "纯内存剪贴板 · 阅后即焚已开（粘贴即抹除）" else "纯内存剪贴板 · 零落盘（敏感凭证与链接自动过滤）",
+            color = palette.keySubText,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         Spacer(modifier = Modifier.height(6.dp))
 
         if (entries.isEmpty()) {
@@ -288,32 +268,6 @@ fun EmojiAndSymbolsPanel(
                         modifier = Modifier.size(15.dp),
                     )
                 }
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(palette.actionKeyBackground)
-                    .clickable {
-                        val next = if (startOnSymbols) KeyboardPanel.NUMBER_PAD else KeyboardPanel.SYMBOLS
-                        onAction(KeyboardAction.OpenPanel(next))
-                    }
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-            ) {
-                Text(
-                    text = if (startOnSymbols) "123" else "符号",
-                    color = palette.accentKeyBackground,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(palette.actionKeyBackground)
-                    .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD)) }
-                    .padding(horizontal = 9.dp, vertical = 5.dp),
-            ) {
-                Text(text = "返回", color = palette.keyText, fontSize = 12.sp)
             }
         }
 
@@ -503,29 +457,12 @@ fun OfflineVoicePanel(
             else -> "智能语音识别"
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = "$engineBadge · 音频零落盘",
-                color = palette.incognitoBadgeFg,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-            )
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "关闭",
-                tint = palette.keySubText,
-                modifier = Modifier
-                    .size(22.dp)
-                    .clickable {
-                        onAction(KeyboardAction.VoiceCancel)
-                        onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
-                    },
-            )
-        }
+        Text(
+            text = "$engineBadge · 音频零落盘",
+            color = palette.incognitoBadgeFg,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+        )
 
         // Real-time streaming partial transcript preview (word-by-word as you speak!)
         val partial = listeningState?.partialText.orEmpty()
@@ -765,13 +702,6 @@ fun SchemaAndModePickerPanel(
                     )
                 }
             }
-            Spacer(modifier = Modifier.weight(1f))
-            Text(
-                text = "返回",
-                color = palette.accentKeyBackground,
-                fontSize = 12.sp,
-                modifier = Modifier.clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD)) },
-            )
         }
 
         LazyVerticalGrid(
