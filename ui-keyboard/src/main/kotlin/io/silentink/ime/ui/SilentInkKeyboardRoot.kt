@@ -112,7 +112,7 @@ fun SilentInkKeyboardRoot(
             .navigationBarsPadding()
     }
 
-    val isPasswordMuted = fieldPolicy.isPasswordField || fieldPolicy.suppressSuggestions
+    val isPasswordMuted = fieldPolicy.isPasswordField
 
     Box(
         modifier = Modifier.fillMaxWidth(),

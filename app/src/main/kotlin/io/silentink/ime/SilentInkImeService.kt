@@ -291,6 +291,34 @@ class SilentInkImeService :
         }
     }
 
+    /**
+     * Real-world Android app compatibility (Chrome Omnibox, WeChat/Taobao search clear '×', cursor taps):
+     * When the host app clears the input box or the user taps elsewhere outside the composing span,
+     * immediately clear our internal composing buffer so ghost pinyin never leaks into the next keystroke.
+     */
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        val snap = app.rimeEngine.snapshot.value
+        if (snap.preedit.isNotEmpty()) {
+            val hostClearedComposing = candidatesStart == -1 && candidatesEnd == -1 &&
+                (newSelStart != oldSelStart || newSelEnd != oldSelEnd || newSelStart == 0)
+            val cursorLeftSpan = candidatesStart >= 0 && candidatesEnd >= 0 &&
+                (newSelStart < candidatesStart || newSelEnd > candidatesEnd)
+            if (hostClearedComposing || cursorLeftSpan) {
+                serviceScope.launch {
+                    app.rimeEngine.clearComposition()
+                }
+            }
+        }
+    }
+
     override fun onDestroy() {
         runCatching { currentComposeView?.disposeComposition() }
         currentComposeView = null
@@ -413,7 +441,7 @@ class SilentInkImeService :
                 undoDeleteBuffer.value = null
                 mathSuggestion.value = null
                 lastEmptySpaceTimestampMs = 0L
-                val suppress = fieldPolicy.value.suppressSuggestions || fieldPolicy.value.forceAscii
+                val suppress = fieldPolicy.value.isPasswordField || fieldPolicy.value.suppressSuggestions
                 val result = app.rimeEngine.processChar(
                     ch = action.ch,
                     suppressSuggestions = suppress,
@@ -434,8 +462,13 @@ class SilentInkImeService :
                 lastEmptySpaceTimestampMs = 0L
                 val snap = app.rimeEngine.snapshot.value
                 if (snap.preedit.isNotEmpty()) {
+                    val isAsciiUrlOrEmailSep = (fieldPolicy.value.isUriField || fieldPolicy.value.isEmailField) &&
+                        (action.text == "." || action.text == "/" || action.text == "@" || action.text == ".com")
                     // Chinese punctuation auto-commits top candidate first (e.g., "nihao" + "，" -> "你好，")
-                    val shouldCommitCandidate = action.text.length == 1 && action.text[0] in AUTO_COMMIT_PUNCTUATION
+                    // EXCEPT in URL/email fields where typing "baidu" + "." MUST commit raw "baidu." instead of "百度."!
+                    val shouldCommitCandidate = !isAsciiUrlOrEmailSep &&
+                        action.text.length == 1 &&
+                        action.text[0] in AUTO_COMMIT_PUNCTUATION
                     val committed = if (shouldCommitCandidate && snap.candidates.isNotEmpty()) {
                         app.rimeEngine.selectCandidate(0)
                     } else {
@@ -504,7 +537,14 @@ class SilentInkImeService :
                     }
                 } else {
                     app.rimeEngine.clearAssociations()
-                    currentInputConnection?.deleteSurroundingText(1, 0)
+                    val curIc = currentInputConnection
+                    val selected = curIc?.getSelectedText(0)
+                    if (!selected.isNullOrEmpty()) {
+                        // Properly delete highlighted selection in Chrome, WebViews, WeChat, and editors
+                        curIc.commitText("", 1)
+                    } else {
+                        curIc?.deleteSurroundingText(1, 0)
+                    }
                     refreshMathSuggestion()
                 }
             }

@@ -27,10 +27,11 @@ class PrivacyFenceTest {
         assertFalse(dailyCloudConfig.copy(cloudCandidateEnabled = false).canUseCloudCandidate(everydayField))
         assertFalse(dailyCloudConfig.copy(cloudProvider = CloudProvider.OFF).canUseCloudCandidate(everydayField))
 
-        // Password / URI / Email / Browser private -> HARD BLOCKED
+        // Password / Email / Browser private -> HARD BLOCKED (normal Chrome Omnibox URI search allowed when non-incognito!)
         assertFalse(dailyCloudConfig.canUseCloudCandidate(everydayField.copy(isPasswordField = true)))
         assertFalse(dailyCloudConfig.canUseCloudCandidate(everydayField.copy(forceIncognito = true)))
-        assertFalse(dailyCloudConfig.canUseCloudCandidate(everydayField.copy(isUriField = true)))
+        assertTrue(dailyCloudConfig.canUseCloudCandidate(everydayField.copy(isUriField = true)))
+        assertFalse(dailyCloudConfig.canUseCloudCandidate(everydayField.copy(isUriField = true, forceIncognito = true)))
         assertFalse(dailyCloudConfig.canUseCloudCandidate(everydayField.copy(isEmailField = true)))
         assertFalse(dailyCloudConfig.canUseCloudCandidate(everydayField.copy(forceAscii = true)))
 

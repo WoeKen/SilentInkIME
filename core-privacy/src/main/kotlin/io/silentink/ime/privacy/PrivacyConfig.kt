@@ -103,7 +103,7 @@ data class PrivacyConfig(
         if (!cloudCandidateEnabled || cloudProvider == CloudProvider.OFF) return false
         if (incognitoMode) return false
         if (fieldPolicy.forceIncognito || fieldPolicy.isHighSensitivityApp || fieldPolicy.isPasswordField) return false
-        if (fieldPolicy.forceAscii || fieldPolicy.isUriField || fieldPolicy.isEmailField || fieldPolicy.suppressSuggestions) {
+        if (fieldPolicy.forceAscii || fieldPolicy.isEmailField || fieldPolicy.suppressSuggestions) {
             return false
         }
         return true
