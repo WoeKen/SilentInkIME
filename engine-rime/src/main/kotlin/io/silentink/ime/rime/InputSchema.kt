@@ -124,6 +124,7 @@ data class EngineSnapshot(
     val schema: InputSchema = InputSchema.PINYIN_26,
     val preedit: String = "",
     val displayPreedit: String = "",
+    val topEnglishGloss: String = "",
     val candidates: List<CandidateItem> = emptyList(),
     val associations: List<CandidateItem> = emptyList(),
     val t9Syllables: List<String> = emptyList(),

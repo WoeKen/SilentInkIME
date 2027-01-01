@@ -172,6 +172,7 @@ class SilentInkImeService :
             app.rimeEngine.switchSchema(initial.activeSchema)
             app.rimeEngine.setCustomPhrases(initial.ui.customPhrases)
             app.rimeEngine.setFuzzyPinyin(initial.fuzzyPinyin)
+            app.rimeEngine.setEnglishBilingualGloss(initial.ui.showEnglishBilingualGloss)
         }
         // Strictly serialize all key/input actions in FIFO order to eliminate InputConnection races
         serviceScope.launch {
@@ -305,6 +306,7 @@ class SilentInkImeService :
             }
             app.rimeEngine.setCustomPhrases(settings.ui.customPhrases)
             app.rimeEngine.setFuzzyPinyin(settings.fuzzyPinyin)
+            app.rimeEngine.setEnglishBilingualGloss(settings.ui.showEnglishBilingualGloss)
         }
     }
 
@@ -698,14 +700,22 @@ class SilentInkImeService :
 
             is KeyboardAction.Space -> {
                 val snap = app.rimeEngine.snapshot.value
+                val policy = fieldPolicy.value
+                val inEnglish = snap.schema == InputSchema.ENGLISH_CODING
+                val appendEnSpace = inEnglish && !policy.isUriField && !policy.isEmailField && !policy.isPasswordField
                 if (snap.candidates.isNotEmpty()) {
                     lastEmptySpaceTimestampMs = 0L
                     val committed = app.rimeEngine.selectCandidate(0)
-                    commitAndSyncComposing(committed, app.rimeEngine.snapshot.value.preedit)
+                    val remaining = app.rimeEngine.snapshot.value.preedit
+                    val extra = if (appendEnSpace && remaining.isEmpty() && !committed.isNullOrEmpty()) " " else null
+                    commitAndSyncComposing(committed, remaining, extraText = extra)
+                    refreshEnglishAutoCap()
                 } else if (snap.preedit.isNotEmpty()) {
                     lastEmptySpaceTimestampMs = 0L
                     val raw = app.rimeEngine.commitRawComposition()
-                    commitAndSyncComposing(raw, "")
+                    val extra = if (appendEnSpace && !raw.isNullOrEmpty()) " " else null
+                    commitAndSyncComposing(raw, "", extraText = extra)
+                    refreshEnglishAutoCap()
                 } else {
                     app.rimeEngine.clearAssociations()
                     val now = System.currentTimeMillis()
@@ -816,9 +826,14 @@ class SilentInkImeService :
             }
 
             is KeyboardAction.SelectAssociation -> {
+                val inEnglish = app.rimeEngine.snapshot.value.schema == InputSchema.ENGLISH_CODING
                 val committed = app.rimeEngine.selectAssociation(action.index)
                 if (committed != null) {
-                    currentInputConnection?.commitText(committed, 1)
+                    val policy = fieldPolicy.value
+                    val suffix = if (inEnglish && !policy.isUriField && !policy.isEmailField && !policy.isPasswordField) " " else ""
+                    lastSelfEditUptimeMs = SystemClock.uptimeMillis()
+                    currentInputConnection?.commitText(committed + suffix, 1)
+                    refreshEnglishAutoCap()
                 }
             }
 

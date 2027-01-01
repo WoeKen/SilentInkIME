@@ -33,7 +33,8 @@ class RimeEngine(
     context: Context,
     private val vault: EncryptedVault? = null,
 ) {
-    private val assetManager = LocalAssetManager(context.applicationContext)
+    private val appContext = context.applicationContext
+    private val assetManager = LocalAssetManager(appContext)
     private val fallback = FallbackOfflineEngine()
     private val cloudClient = CloudPinyinClient()
     private val mutex = Mutex()
@@ -56,6 +57,8 @@ class RimeEngine(
     private var activeCloudJob: Job? = null
     private var activeCloudQuery: String = ""
     private var activeCloudResults: List<CandidateItem> = emptyList()
+    private var activeGlossJob: Job? = null
+    private var activeGlossWord: String = ""
     private var isCloudFetchingNow: Boolean = false
     private var composingBuffer = StringBuilder()
     private val composingAltChars = ArrayList<Char?>(32)
@@ -66,6 +69,7 @@ class RimeEngine(
     private var pendingPhraseText = StringBuilder()
     // Ephemeral RAM-only rolling tail (max 7 chars) for cross-commit contextual association & bigram boost
     private var recentCommittedTail: String = ""
+    private var recentEnglishWord: String = ""
 
     /**
      * Non-blocking initialization: immediately serves core words while extracting
@@ -78,6 +82,7 @@ class RimeEngine(
 
         bgScope.launch {
             dictLoadMutex.withLock {
+                fallback.englishLexicon.loadFromAssets(appContext)
                 loadEncryptedLearningFromVault()
                 assetManager.ensureBundledAssetsExtracted()
                 fallback.loadBundledRimeIceDictsAsyncSafe(assetManager.sharedDataDir, forceRebuildCache = false)
@@ -113,7 +118,10 @@ class RimeEngine(
         this.cloudProvider = if (this.cloudAllowedForCurrentField) cloudProvider else CloudProvider.OFF
         if (!this.cloudAllowedForCurrentField) {
             cancelCloudLookupLocked()
-            if (incognito) cloudClient.clearMemoryCache()
+            if (incognito) {
+                cloudClient.clearMemoryCache()
+                fallback.englishLexicon.clearOnlineGlossCache()
+            }
         }
         if (incognitoChanged && nativeStarted) {
             RimeNativeBridge.clearComposition()
@@ -132,6 +140,12 @@ class RimeEngine(
 
     fun clearCloudMemoryCache() {
         cloudClient.clearMemoryCache()
+        fallback.englishLexicon.clearOnlineGlossCache()
+    }
+
+    suspend fun setEnglishBilingualGloss(enabled: Boolean) = mutex.withLock {
+        fallback.showEnglishBilingualGloss = enabled
+        publishState()
     }
 
     suspend fun switchSchema(schema: InputSchema) = mutex.withLock {
@@ -285,8 +299,19 @@ class RimeEngine(
             if (consumeLen >= composingBuffer.length) {
                 composingBuffer.clear()
                 composingAltChars.clear()
-                recentCommittedTail = (recentCommittedTail + chosen.text).takeLast(7)
-                currentAssociations = fallback.predictNextWords(recentCommittedTail, applyLearnedBoost = !incognitoMode)
+                if (activeSchema == InputSchema.ENGLISH_CODING) {
+                    if (canWriteLearning && recentEnglishWord.isNotEmpty()) {
+                        fallback.recordLearnedEnglishBigram(recentEnglishWord, chosen.text)
+                        persistEncryptedLearningAsync()
+                    }
+                    recentEnglishWord = chosen.text
+                    recentCommittedTail = ""
+                    currentAssociations = fallback.predictNextEnglishWords(recentEnglishWord, applyLearnedBoost = !incognitoMode)
+                } else {
+                    recentEnglishWord = ""
+                    recentCommittedTail = (recentCommittedTail + chosen.text).takeLast(7)
+                    currentAssociations = fallback.predictNextWords(recentCommittedTail, applyLearnedBoost = !incognitoMode)
+                }
             } else {
                 composingBuffer.delete(0, consumeLen)
                 repeat(minOf(consumeLen, composingAltChars.size)) { composingAltChars.removeAt(0) }
@@ -301,12 +326,21 @@ class RimeEngine(
 
     suspend fun selectAssociation(index: Int): String? = mutex.withLock {
         val chosen = currentAssociations.getOrNull(index) ?: return@withLock null
-        if (canWriteLearning && recentCommittedTail.isNotEmpty()) {
-            fallback.recordLearnedBigram(recentCommittedTail, chosen.text)
-            persistEncryptedLearningAsync()
+        if (activeSchema == InputSchema.ENGLISH_CODING) {
+            if (canWriteLearning && recentEnglishWord.isNotEmpty()) {
+                fallback.recordLearnedEnglishBigram(recentEnglishWord, chosen.text)
+                persistEncryptedLearningAsync()
+            }
+            recentEnglishWord = chosen.text
+            currentAssociations = fallback.predictNextEnglishWords(recentEnglishWord, applyLearnedBoost = !incognitoMode)
+        } else {
+            if (canWriteLearning && recentCommittedTail.isNotEmpty()) {
+                fallback.recordLearnedBigram(recentCommittedTail, chosen.text)
+                persistEncryptedLearningAsync()
+            }
+            recentCommittedTail = (recentCommittedTail + chosen.text).takeLast(7)
+            currentAssociations = fallback.predictNextWords(recentCommittedTail, applyLearnedBoost = !incognitoMode)
         }
-        recentCommittedTail = (recentCommittedTail + chosen.text).takeLast(7)
-        currentAssociations = fallback.predictNextWords(recentCommittedTail, applyLearnedBoost = !incognitoMode)
         publishState()
         chosen.text
     }
@@ -324,6 +358,7 @@ class RimeEngine(
 
     suspend fun clearAssociations() = mutex.withLock {
         recentCommittedTail = ""
+        recentEnglishWord = ""
         if (currentAssociations.isNotEmpty()) {
             currentAssociations = emptyList()
             publishState()
@@ -345,6 +380,7 @@ class RimeEngine(
         mutex.withLock {
             clearCompositionInternal()
             cloudClient.clearMemoryCache()
+            fallback.englishLexicon.clearOnlineGlossCache()
             fallback.clearLearnedFreqs()
             vault?.deleteEntry(LEARNED_VAULT_KEY)
             vault?.deleteEntry(LEARNED_BIGRAMS_VAULT_KEY)
@@ -429,6 +465,9 @@ class RimeEngine(
         activeCloudJob = null
         activeCloudQuery = ""
         activeCloudResults = emptyList()
+        activeGlossJob?.cancel()
+        activeGlossJob = null
+        activeGlossWord = ""
         isCloudFetchingNow = false
     }
 
@@ -440,6 +479,7 @@ class RimeEngine(
         pendingPhraseCode.clear()
         pendingPhraseText.clear()
         recentCommittedTail = ""
+        recentEnglishWord = ""
         selectedT9Syllable = null
         currentAssociations = emptyList()
         publishState()
@@ -485,10 +525,32 @@ class RimeEngine(
         } else {
             fallback.formatSpacedPreedit(raw, activeSchema)
         }
+
+        // Compute live English IPA phonetic + Chinese gloss for the top 18dp strip (0ms offline, optional cloud rare-word fallback)
+        var topGloss = ""
+        if (fallback.showEnglishBilingualGloss && preeditStr.isNotEmpty() && mergedCandidates.isNotEmpty()) {
+            val topWord = mergedCandidates.first().text
+            val isAsciiEnglishWord = topWord.length in 2..28 && topWord.all { it in 'a'..'z' || it in 'A'..'Z' || it == '\'' || it == '-' }
+            val shouldShowGloss = activeSchema == InputSchema.ENGLISH_CODING || (isAsciiEnglishWord && topWord.length >= 3)
+            if (shouldShowGloss && isAsciiEnglishWord) {
+                topGloss = fallback.englishLexicon.formatTopGloss(topWord)
+                if (topGloss.isEmpty() &&
+                    activeSchema == InputSchema.ENGLISH_CODING &&
+                    topWord.length >= 4 &&
+                    cloudAllowedForCurrentField &&
+                    !incognitoMode &&
+                    cloudProvider != CloudProvider.OFF
+                ) {
+                    scheduleRareEnglishGlossLookupLocked(raw = raw, word = topWord.lowercase())
+                }
+            }
+        }
+
         _snapshot.value = EngineSnapshot(
             schema = activeSchema,
             preedit = preeditStr,
             displayPreedit = displayPreedit,
+            topEnglishGloss = topGloss,
             candidates = mergedCandidates,
             associations = if (preeditStr.isEmpty()) currentAssociations else emptyList(),
             t9Syllables = syllables,
@@ -499,6 +561,26 @@ class RimeEngine(
             isCloudFetching = isCloudFetchingNow,
             loadedWordCount = fallback.loadedWordCount,
         )
+    }
+
+    private fun scheduleRareEnglishGlossLookupLocked(raw: String, word: String) {
+        if (activeGlossWord == word) return
+        activeGlossJob?.cancel()
+        activeGlossWord = word
+        activeGlossJob = bgScope.launch {
+            delay(180L)
+            val fetched = cloudClient.fetchEnglishGloss(word) ?: return@launch
+            mutex.withLock {
+                fallback.englishLexicon.putOnlineGloss(word, fetched.first, fetched.second)
+                if (composingBuffer.toString() == raw &&
+                    cloudAllowedForCurrentField &&
+                    !incognitoMode &&
+                    cloudProvider != CloudProvider.OFF
+                ) {
+                    publishState()
+                }
+            }
+        }
     }
 
     private fun scheduleCloudLookupLocked(

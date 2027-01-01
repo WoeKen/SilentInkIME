@@ -453,6 +453,10 @@ internal fun AppearanceSubScreen(
             onUpdateUi { it.copy(autoCapitalizeEnglish = v) }
         }
         CleanInsetDivider()
+        CleanSwitchRow("打英语实时显示音标与中文释义", "内置 1.2 万词频音标英汉词典（0ms 离线），顶栏与候选同步显示释义，边打字边学英语", settings.ui.showEnglishBilingualGloss) { v ->
+            onUpdateUi { it.copy(showEnglishBilingualGloss = v) }
+        }
+        CleanInsetDivider()
         CleanSwitchRow("成对括号引号光标居中", "点击 （）、“”、《》 等成对符号后光标自动落入中间", settings.ui.pairedPunctuationAutoCenter) { v ->
             onUpdateUi { it.copy(pairedPunctuationAutoCenter = v) }
         }

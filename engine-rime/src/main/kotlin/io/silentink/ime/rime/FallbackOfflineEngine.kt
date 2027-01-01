@@ -64,8 +64,13 @@ class FallbackOfflineEngine {
     private val learnedBigrams = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
     private val json = Json { ignoreUnknownKeys = true }
 
+    val englishLexicon = EnglishLexiconEngine()
+
     @Volatile
     var fuzzyConfig: FuzzyPinyinConfig = FuzzyPinyinConfig()
+
+    @Volatile
+    var showEnglishBilingualGloss: Boolean = true
 
     @Volatile
     private var fullDictLoaded: Boolean = false
@@ -218,6 +223,31 @@ class FallbackOfflineEngine {
         customEntries.clear()
     }
 
+    fun recordLearnedEnglishBigram(prevWord: String, nextWord: String) {
+        val prev = prevWord.trim().lowercase()
+        val next = nextWord.trim()
+        if (prev.length !in 1..24 || next.length !in 1..24) return
+        val map = learnedBigrams.getOrPut("en:$prev") { ConcurrentHashMap() }
+        val updated = (map[next] ?: 0) + 1
+        map[next] = updated.coerceAtMost(500)
+    }
+
+    fun predictNextEnglishWords(
+        prevWord: String,
+        applyLearnedBoost: Boolean = true,
+        maxResults: Int = 10,
+    ): List<CandidateItem> {
+        val key = prevWord.trim().lowercase()
+        if (key.isEmpty()) return emptyList()
+        val learned = if (applyLearnedBoost) learnedBigrams["en:$key"] else null
+        return englishLexicon.predictNextEnglishWords(
+            prevWord = key,
+            learnedNextMap = learned,
+            showGloss = showEnglishBilingualGloss,
+            maxResults = maxResults,
+        )
+    }
+
     fun predictNextWords(
         lastCommitted: String,
         maxResults: Int = 10,
@@ -318,7 +348,11 @@ class FallbackOfflineEngine {
 
         when (schema) {
             InputSchema.ENGLISH_CODING -> {
-                decodeEnglishCandidates(snap.englishWords, buffer, lower).forEach { out.add(it) }
+                englishLexicon.decodeEnglish(
+                    rawBuffer = buffer,
+                    fallbackDictWords = snap.englishWords,
+                    showGloss = showEnglishBilingualGloss,
+                ).forEach { out.add(it) }
                 return out.toList() to emptyList()
             }
 
@@ -416,15 +450,21 @@ class FallbackOfflineEngine {
                 // Sogou-style curated mixed English terms & offline mood Emoji suggestions
                 if (lower.length >= 2) {
                     mixedEnglishCasingMap[lower]?.let { exactEn ->
-                        out.add(CandidateItem(exactEn, "", CandidateSource.FALLBACK_OFFLINE, buffer.length))
+                        val gloss = if (showEnglishBilingualGloss) englishLexicon.lookupShortGloss(exactEn) else ""
+                        out.add(CandidateItem(exactEn, gloss, CandidateSource.FALLBACK_OFFLINE, buffer.length))
                     }
                     offlineEmojiMap[lower]?.forEach { emoji ->
                         out.add(CandidateItem(emoji, "", CandidateSource.FALLBACK_OFFLINE, buffer.length))
                     }
-                    snap.englishWords.asSequence()
-                        .filter { it.startsWith(lower, ignoreCase = true) }
-                        .take(3)
-                        .forEach { out.add(CandidateItem(it, "EN", CandidateSource.FALLBACK_OFFLINE, buffer.length)) }
+                    englishLexicon.matchMixedChineseModeEnglish(
+                        rawBuffer = buffer,
+                        showGloss = showEnglishBilingualGloss,
+                        maxResults = 3,
+                    ).forEach { enCand ->
+                        if (out.none { it.text.equals(enCand.text, ignoreCase = true) }) {
+                            out.add(enCand)
+                        }
+                    }
                 }
                 out.add(CandidateItem(buffer, "", CandidateSource.FALLBACK_OFFLINE, buffer.length))
                 return out.toList() to emptyList()
@@ -1269,154 +1309,6 @@ class FallbackOfflineEngine {
         'w', 'x', 'y', 'z' -> '9'
         else -> null
     }
-
-    private fun decodeEnglishCandidates(
-        dictWords: List<String>,
-        rawBuffer: String,
-        lower: String,
-    ): List<CandidateItem> {
-        val ranked = LinkedHashMap<String, CandidateItem>()
-        val isAllCaps = rawBuffer.length >= 2 && rawBuffer.all { it.isUpperCase() }
-        val isTitleCase = rawBuffer.firstOrNull()?.isUpperCase() == true && !isAllCaps
-
-        fun applyCase(word: String): String = when {
-            isAllCaps -> word.uppercase()
-            isTitleCase -> word.replaceFirstChar { it.uppercaseChar() }
-            else -> word
-        }
-
-        fun addCandidate(word: String, tag: String = "") {
-            val cased = applyCase(word)
-            if (cased !in ranked) {
-                ranked[cased] = CandidateItem(cased, tag, CandidateSource.FALLBACK_OFFLINE, rawBuffer.length)
-            }
-        }
-
-        // 1. Direct common typo correction (e.g. teh -> the, recieve -> receive, becuase -> because)
-        ENGLISH_COMMON_TYPOS[lower]?.let { fixed ->
-            addCandidate(fixed, "纠错")
-        }
-
-        // 2. Exact match in high-frequency English core
-        if (lower in HIGH_FREQ_ENGLISH_SET) {
-            addCandidate(lower)
-        }
-
-        // 3. High-frequency English prefix completions (ordered by real-world frequency, not just length)
-        for (w in HIGH_FREQ_ENGLISH_WORDS) {
-            if (ranked.size >= 10) break
-            if (w.startsWith(lower) && w != lower) {
-                addCandidate(w)
-            }
-        }
-
-        // 4. Dictionary prefix completions
-        if (ranked.size < 14) {
-            for (w in dictWords) {
-                if (ranked.size >= 14) break
-                if (w.startsWith(lower, ignoreCase = true)) {
-                    addCandidate(w)
-                }
-            }
-        }
-
-        // 5. Adjacent-transposition & edit-distance-1 autocorrect against high-frequency core (len >= 3)
-        if (lower.length >= 3 && ranked.size < 14) {
-            for (w in HIGH_FREQ_ENGLISH_WORDS) {
-                if (ranked.size >= 14) break
-                if (kotlin.math.abs(w.length - lower.length) <= 1 && isEnglishEditDistOneOrSwap(lower, w)) {
-                    addCandidate(w, "纠错")
-                }
-            }
-        }
-
-        // Always keep user's raw literal buffer accessible
-        if (rawBuffer !in ranked) {
-            ranked[rawBuffer] = CandidateItem(rawBuffer, "", CandidateSource.FALLBACK_OFFLINE, rawBuffer.length)
-        }
-        return ranked.values.take(16)
-    }
-
-    private fun isEnglishEditDistOneOrSwap(a: String, b: String): Boolean {
-        if (a == b) return false
-        val lenDiff = a.length - b.length
-        if (lenDiff == 0) {
-            var firstDiff = -1
-            var diffs = 0
-            for (i in a.indices) {
-                if (a[i] != b[i]) {
-                    diffs++
-                    if (diffs == 1) firstDiff = i
-                    else if (diffs == 2) {
-                        // Allow single adjacent transposition (e.g. "teh" <-> "the", "wrok" <-> "work")
-                        if (i == firstDiff + 1 && a[firstDiff] == b[i] && a[i] == b[firstDiff]) continue
-                        return false
-                    } else {
-                        return false
-                    }
-                }
-            }
-            return diffs == 1 || diffs == 2
-        }
-        val shorter = if (lenDiff < 0) a else b
-        val longer = if (lenDiff < 0) b else a
-        var i = 0
-        var j = 0
-        var skipped = false
-        while (i < shorter.length && j < longer.length) {
-            if (shorter[i] == longer[j]) {
-                i++
-                j++
-            } else if (!skipped) {
-                skipped = true
-                j++
-            } else {
-                return false
-            }
-        }
-        return true
-    }
-
-    private val ENGLISH_COMMON_TYPOS: Map<String, String> = mapOf(
-        "teh" to "the", "adn" to "and", "taht" to "that", "waht" to "what", "wiht" to "with",
-        "thsi" to "this", "jsut" to "just", "yuo" to "you", "yrou" to "your", "fo" to "of",
-        "recieve" to "receive", "beleive" to "believe", "acheive" to "achieve", "seperate" to "separate",
-        "definately" to "definitely", "occured" to "occurred", "untill" to "until", "becuase" to "because",
-        "beacuse" to "because", "thnak" to "thank", "thnaks" to "thanks", "helo" to "hello",
-        "wrok" to "work", "writting" to "writing", "runing" to "running", "comming" to "coming",
-        "tommorow" to "tomorrow", "tomorow" to "tomorrow", "gamil" to "gmail", "gogle" to "google",
-        "githbu" to "github", "andriod" to "android", "ipohne" to "iPhone", "wecaht" to "WeChat",
-        "plese" to "please", "plase" to "please", "sory" to "sorry", "probelm" to "problem",
-        "freind" to "friend", "peopel" to "people", "realy" to "really", "alwyas" to "always",
-        "acount" to "account", "passowrd" to "password", "mesage" to "message", "serach" to "search",
-    )
-
-    private val HIGH_FREQ_ENGLISH_WORDS: List<String> = listOf(
-        "the", "be", "to", "of", "and", "a", "in", "that", "have", "i", "it", "for", "not", "on", "with",
-        "he", "as", "you", "do", "at", "this", "but", "his", "by", "from", "they", "we", "say", "her",
-        "she", "or", "an", "will", "my", "one", "all", "would", "there", "their", "what", "so", "up",
-        "out", "if", "about", "who", "get", "which", "go", "me", "when", "make", "can", "like", "time",
-        "no", "just", "him", "know", "take", "people", "into", "year", "your", "good", "some", "could",
-        "them", "see", "other", "than", "then", "now", "look", "only", "come", "its", "over", "think",
-        "also", "back", "after", "use", "two", "how", "our", "work", "first", "well", "way", "even",
-        "new", "want", "because", "any", "these", "give", "day", "most", "us", "hello", "thanks",
-        "thank", "please", "sorry", "okay", "sure", "great", "awesome", "nice", "cool", "yes", "yeah",
-        "maybe", "never", "always", "really", "actually", "probably", "definitely", "today", "tomorrow",
-        "yesterday", "morning", "evening", "night", "weekend", "meeting", "schedule", "project", "update",
-        "version", "release", "build", "check", "confirm", "send", "reply", "message", "email", "phone",
-        "number", "address", "account", "password", "login", "security", "privacy", "offline", "online",
-        "network", "proxy", "server", "client", "system", "android", "iphone", "windows", "linux",
-        "google", "github", "telegram", "twitter", "discord", "wechat", "youtube", "chrome", "browser",
-        "search", "download", "upload", "install", "config", "settings", "theme", "keyboard", "input",
-        "voice", "translate", "english", "chinese", "friend", "family", "money", "price", "order",
-        "problem", "issue", "fixed", "working", "ready", "done", "wait", "waiting", "coming", "going",
-        "happy", "love", "help", "need", "should", "must", "better", "best", "right", "wrong", "true",
-        "false", "start", "stop", "open", "close", "save", "delete", "copy", "paste", "share", "link",
-        "file", "photo", "video", "music", "game", "code", "commit", "push", "pull", "branch", "merge",
-        "error", "debug", "test", "review", "feature", "design", "clean", "fast", "smooth", "smart",
-    )
-
-    private val HIGH_FREQ_ENGLISH_SET: Set<String> = HIGH_FREQ_ENGLISH_WORDS.toHashSet()
 
     private fun buildDynamicDateTimeCandidates(lower: String, rawLen: Int): List<CandidateItem> {
         val cal = Calendar.getInstance()

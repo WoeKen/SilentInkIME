@@ -39,6 +39,13 @@ class CloudPinyinClient {
         }
     }
 
+    // Volatile RAM-only LRU cache for rare English word Chinese glosses (never persisted)
+    private val glossRamCache = object : LinkedHashMap<String, Pair<String, String>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, String>>?): Boolean {
+            return size > 128
+        }
+    }
+
     @Volatile
     private var preferGlobalFirst: Boolean = false
 
@@ -46,6 +53,82 @@ class CloudPinyinClient {
         synchronized(ramCache) {
             ramCache.clear()
         }
+        synchronized(glossRamCache) {
+            glossRamCache.clear()
+        }
+    }
+
+    /**
+     * Rare-word English->Chinese gloss fallback (ONLY invoked when a 4+ letter English word is NOT
+     * in the 12,000-word offline lexicon AND PrivacyConfig.canUseCloudCandidate is strictly true).
+     */
+    suspend fun fetchEnglishGloss(rawWord: String): Pair<String, String>? {
+        val word = sanitizePinyinOnly(rawWord) ?: return null
+        if (word.length !in 3..28) return null
+        synchronized(glossRamCache) {
+            glossRamCache[word]?.let { return it }
+        }
+        return withContext(Dispatchers.IO) {
+            val encoded = URLEncoder.encode(word, "UTF-8")
+            val endpoint = "https://$HOST_DICT_YOUDAO/suggest?num=1&ver=3.0&doctype=json&cache=false&le=en&q=$encoded"
+            var conn: HttpsURLConnection? = null
+            val parsed = try {
+                conn = (URL(endpoint).openConnection() as? HttpsURLConnection) ?: return@withContext null
+                conn.requestMethod = "GET"
+                conn.connectTimeout = CONNECT_TIMEOUT_MS
+                conn.readTimeout = READ_TIMEOUT_MS
+                conn.useCaches = false
+                conn.instanceFollowRedirects = false
+                conn.setRequestProperty("User-Agent", "Mozilla/5.0")
+                conn.setRequestProperty("Accept", "application/json")
+                conn.setRequestProperty("Connection", "close")
+                if (conn.responseCode != 200) return@withContext null
+                val raw = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
+                    val sb = StringBuilder(256)
+                    var line = reader.readLine()
+                    while (line != null && sb.length < MAX_RESPONSE_CHARS) {
+                        sb.append(line)
+                        line = reader.readLine()
+                    }
+                    sb.toString()
+                }
+                parseYoudaoSuggestGloss(raw, word)
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { conn?.disconnect() }
+            }
+            if (parsed != null) {
+                synchronized(glossRamCache) {
+                    glossRamCache[word] = parsed
+                }
+            }
+            parsed
+        }
+    }
+
+    internal fun parseYoudaoSuggestGloss(rawJson: String, expectedWord: String): Pair<String, String>? {
+        if (rawJson.isBlank()) return null
+        return runCatching {
+            val root = json.parseToJsonElement(rawJson).jsonObject
+            val data = root["data"]?.jsonObject ?: return null
+            val entries = data["entries"]?.jsonArray ?: return null
+            val first = entries.firstOrNull()?.jsonObject ?: return null
+            val entryWord = first["entry"]?.jsonPrimitive?.content?.trim()?.lowercase() ?: return null
+            if (entryWord != expectedWord.lowercase()) return null
+            val full = first["explain"]?.jsonPrimitive?.content?.trim().orEmpty()
+            if (full.isEmpty()) return null
+            val cleanFull = full.take(32)
+            val stripped = cleanFull
+                .replace(Regex("""^(n\.|v\.|vt\.|vi\.|adj\.|adv\.|prep\.|conj\.|pron\.|art\.|aux\.|num\.|int\.)+\s*"""), "")
+                .replace(Regex("""（[^）]*）|\([^)]*\)|\[[^\]]*]"""), "")
+            val short = stripped.split('；', ';', '，', ',', '、', ' ')
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() }
+                ?.take(4)
+                .orEmpty()
+            if (short.isEmpty()) null else (short to cleanFull)
+        }.getOrNull()
     }
 
     suspend fun fetchCandidates(
@@ -167,6 +250,7 @@ class CloudPinyinClient {
     companion object {
         private const val HOST_GOOGLE_CN = "www.google.cn"
         private const val HOST_GOOGLE_GLOBAL = "inputtools.google.com"
+        private const val HOST_DICT_YOUDAO = "dict.youdao.com"
         private val ALLOWED_HOSTS = setOf(HOST_GOOGLE_CN, HOST_GOOGLE_GLOBAL)
         private val STRICT_PINYIN_REGEX = Regex("^[a-z]{2,48}$")
         private const val CONNECT_TIMEOUT_MS = 900

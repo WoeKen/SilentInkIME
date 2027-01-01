@@ -46,6 +46,7 @@ data class KeyboardUiConfig(
     val autoReturnAfterSymbol: Boolean = true,
     val doubleSpacePeriodEnabled: Boolean = true,
     val autoCapitalizeEnglish: Boolean = true,
+    val showEnglishBilingualGloss: Boolean = true,
     val pairedPunctuationAutoCenter: Boolean = true,
     val recentEmojis: List<String> = emptyList(),
     val floatingOffsetXDp: Float = 0f,

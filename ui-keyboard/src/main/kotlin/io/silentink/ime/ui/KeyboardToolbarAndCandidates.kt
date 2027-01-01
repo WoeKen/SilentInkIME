@@ -140,7 +140,7 @@ fun KeyboardToolbarAndCandidates(
                 snapshot.preedit.isNotEmpty() && !isPasswordMuted &&
                     (activePanel == KeyboardPanel.KEYBOARD || activePanel == KeyboardPanel.CANDIDATES_EXPANDED) -> {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // Compact 18dp spaced syllable preedit strip
+                        // Compact 18dp spaced syllable preedit strip + live English IPA & Chinese gloss (zero height shift!)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -156,23 +156,36 @@ fun KeyboardToolbarAndCandidates(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Spacer(modifier = Modifier.weight(1f))
-                            Text(
-                                text = when {
-                                    isHighSensitivityApp -> "隔离·纯离线"
-                                    incognitoActive -> "无痕·纯离线"
-                                    snapshot.isCloudActive && snapshot.isCloudFetching -> "☁ 检索中"
-                                    snapshot.isCloudActive -> "☁ 云增强"
-                                    else -> "离线学习"
-                                },
-                                color = if (snapshot.isCloudActive && !incognitoActive && !isHighSensitivityApp) {
-                                    palette.accentKeyBackground.copy(alpha = 0.9f)
-                                } else {
-                                    palette.incognitoBadgeFg.copy(alpha = 0.85f)
-                                },
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
+                            if (snapshot.topEnglishGloss.isNotEmpty()) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "· ${snapshot.topEnglishGloss}",
+                                    color = palette.keySubText,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                                Text(
+                                    text = when {
+                                        isHighSensitivityApp -> "隔离·纯离线"
+                                        incognitoActive -> "无痕·纯离线"
+                                        snapshot.isCloudActive && snapshot.isCloudFetching -> "☁ 检索中"
+                                        snapshot.isCloudActive -> "☁ 云增强"
+                                        else -> "离线学习"
+                                    },
+                                    color = if (snapshot.isCloudActive && !incognitoActive && !isHighSensitivityApp) {
+                                        palette.accentKeyBackground.copy(alpha = 0.9f)
+                                    } else {
+                                        palette.incognitoBadgeFg.copy(alpha = 0.85f)
+                                    },
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
                             Spacer(modifier = Modifier.width(6.dp))
                             Box(
                                 modifier = Modifier
@@ -611,18 +624,27 @@ fun KeyboardToolbarAndCandidates(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         snapshot.associations.forEachIndexed { idx, item ->
-                            Box(
+                            Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(palette.keyBackground)
                                     .clickable { onAction(KeyboardAction.SelectAssociation(idx)) }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    .padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
                                     text = item.text,
                                     color = palette.keyText,
                                     fontSize = 15.sp,
                                 )
+                                if (item.comment.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = item.comment,
+                                        color = palette.keySubText.copy(alpha = 0.78f),
+                                        fontSize = 10.sp,
+                                    )
+                                }
                             }
                         }
                     }
