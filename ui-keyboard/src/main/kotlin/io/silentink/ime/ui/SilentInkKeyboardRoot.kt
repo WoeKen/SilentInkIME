@@ -190,6 +190,15 @@ fun SilentInkKeyboardRoot(
                         label = "imePanelTransition",
                     ) { targetPanel ->
                         when (targetPanel) {
+                            KeyboardPanel.NUMBER_PAD -> StandardNumberPad(
+                                editorAction = fieldPolicy.editorAction,
+                                palette = palette,
+                                onAction = dispatchWithFeedback,
+                                onSwitchToStandardKeyboard = {
+                                    dispatchWithFeedback(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
+                                },
+                            )
+
                             KeyboardPanel.CANDIDATES_EXPANDED -> ExpandedCandidatesPanel(
                                 candidates = snapshot.candidates,
                                 palette = palette,

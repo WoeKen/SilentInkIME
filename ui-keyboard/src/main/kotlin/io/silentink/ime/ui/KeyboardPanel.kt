@@ -6,6 +6,7 @@ import io.silentink.ime.rime.InputSchema
 
 enum class KeyboardPanel {
     KEYBOARD,
+    NUMBER_PAD,
     SYMBOLS,
     EMOJI,
     CLIPBOARD,

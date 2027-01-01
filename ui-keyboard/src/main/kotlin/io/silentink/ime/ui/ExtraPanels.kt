@@ -9,16 +9,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Keyboard
@@ -300,7 +304,8 @@ fun ExpandedCandidatesPanel(
 }
 
 /**
- * Clean standard 0-9 Numeric / Phone / Port keypad for non-password numeric fields.
+ * Sogou/WeChat-grade standalone big 0-9 Number Pad with left quick-operator rail,
+ * sculpted tactile 3x4 digit keys, 1-tap Symbols jump, and Back-to-Keyboard key.
  */
 @Composable
 fun StandardNumberPad(
@@ -310,92 +315,192 @@ fun StandardNumberPad(
     onSwitchToStandardKeyboard: () -> Unit,
 ) {
     val radius = RoundedCornerShape(8.dp)
-    val rows = listOf(
-        listOf("1", "2", "3", "-"),
-        listOf("4", "5", "6", "+"),
-        listOf("7", "8", "9", "."),
-    )
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val totalHeight = if (isLandscape) 168.dp else 218.dp
+    val sideOperators = remember { listOf("+", "-", "*", "/", "=", "%", ":", "@", "#", "￥") }
+    val digitRows = remember {
+        listOf(
+            listOf("1", "2", "3"),
+            listOf("4", "5", "6"),
+            listOf("7", "8", "9"),
+        )
+    }
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .height(totalHeight)
+            .padding(horizontal = 5.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        rows.forEach { row ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                row.forEachIndexed { idx, label ->
-                    val isSideSym = idx == 3
-                    Box(
-                        modifier = Modifier
-                            .weight(if (isSideSym) 0.85f else 1f)
-                            .fillMaxSize()
-                            .clip(radius)
-                            .background(if (isSideSym) palette.actionKeyBackground else palette.keyBackground)
-                            .border(0.6.dp, palette.keyBorder, radius)
-                            .clickable { onAction(KeyboardAction.CommitDirect(label)) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = label,
-                            color = palette.keyText,
-                            fontSize = if (isSideSym) 18.sp else 20.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+        // Left quick-operator & math rail
+        LazyColumn(
+            modifier = Modifier
+                .weight(0.78f)
+                .fillMaxHeight()
+                .clip(radius)
+                .background(palette.actionKeyBackground)
+                .padding(vertical = 3.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            items(sideOperators) { op ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onAction(KeyboardAction.CommitDirect(op)) }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = op,
+                        color = palette.keyText,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
             }
         }
 
-        Row(
+        // Center 3x4 big sculpted tactile number keys
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .weight(3.2f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            digitRows.forEach { row ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    row.forEach { digit ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .clip(radius)
+                                .background(palette.keyBottomShadow)
+                                .padding(bottom = 1.6.dp)
+                                .clip(radius)
+                                .background(palette.keyBackground)
+                                .border(0.5.dp, palette.keyTopHighlight, radius)
+                                .clickable { onAction(KeyboardAction.CommitDirect(digit)) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = digit,
+                                color = palette.keyText,
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Bottom row: 符号 | 0 | .
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .clip(radius)
+                        .background(palette.actionKeyBackground)
+                        .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SYMBOLS)) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = "符号", color = palette.keyText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .clip(radius)
+                        .background(palette.keyBottomShadow)
+                        .padding(bottom = 1.6.dp)
+                        .clip(radius)
+                        .background(palette.keyBackground)
+                        .border(0.5.dp, palette.keyTopHighlight, radius)
+                        .clickable { onAction(KeyboardAction.CommitDirect("0")) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = "0", color = palette.keyText, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .clip(radius)
+                        .background(palette.keyBottomShadow)
+                        .padding(bottom = 1.6.dp)
+                        .clip(radius)
+                        .background(palette.keyBackground)
+                        .border(0.5.dp, palette.keyTopHighlight, radius)
+                        .clickable { onAction(KeyboardAction.CommitDirect(".")) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text = ".", color = palette.keyText, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        // Right action column: 退格 | 空格 | 返回 | 确认
+        Column(
+            modifier = Modifier
+                .weight(0.96f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Box(
                 modifier = Modifier
+                    .fillMaxWidth()
                     .weight(1f)
-                    .fillMaxSize()
-                    .clip(radius)
-                    .background(palette.actionKeyBackground)
-                    .clickable(onClick = onSwitchToStandardKeyboard),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(text = "ABC", color = palette.keyText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxSize()
-                    .clip(radius)
-                    .background(palette.keyBackground)
-                    .border(0.6.dp, palette.keyBorder, radius)
-                    .clickable { onAction(KeyboardAction.CommitDirect("0")) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(text = "0", color = palette.keyText, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxSize()
                     .clip(radius)
                     .background(palette.actionKeyBackground)
                     .clickable { onAction(KeyboardAction.Backspace) },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = "退格", color = palette.keyText, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Backspace,
+                    contentDescription = "退格",
+                    tint = palette.keyText,
+                    modifier = Modifier.size(20.dp),
+                )
             }
             Box(
                 modifier = Modifier
-                    .weight(0.85f)
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(radius)
+                    .background(palette.actionKeyBackground)
+                    .clickable { onAction(KeyboardAction.CommitDirect(" ")) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "空格", color = palette.keyText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(radius)
+                    .background(palette.actionKeyBackground)
+                    .clickable(onClick = onSwitchToStandardKeyboard),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(text = "返回", color = palette.keyText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
                     .clip(radius)
                     .background(palette.accentKeyBackground)
                     .clickable { onAction(KeyboardAction.Enter) },

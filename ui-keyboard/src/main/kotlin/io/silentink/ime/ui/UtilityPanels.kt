@@ -254,6 +254,15 @@ fun EmojiAndSymbolsPanel(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .background(palette.actionKeyBackground)
+                    .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.NUMBER_PAD)) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            ) {
+                Text(text = "123", color = palette.accentKeyBackground, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.actionKeyBackground)
                     .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD)) }
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             ) {

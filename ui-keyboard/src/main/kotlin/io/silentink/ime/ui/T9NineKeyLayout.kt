@@ -188,10 +188,10 @@ fun T9NineKeyLayout(
                         .fillMaxSize()
                         .clip(radius)
                         .background(palette.actionKeyBackground)
-                        .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SYMBOLS)) },
+                        .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.NUMBER_PAD)) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text = "?123", color = palette.keyText, fontSize = 13.sp)
+                    Text(text = "123", color = palette.keyText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
                 Box(
                     modifier = Modifier

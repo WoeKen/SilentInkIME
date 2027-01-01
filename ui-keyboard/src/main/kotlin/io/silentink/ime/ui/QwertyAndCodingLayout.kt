@@ -501,11 +501,11 @@ fun QwertyAndCodingLayout(
                 horizontalArrangement = Arrangement.spacedBy(gapH),
             ) {
                 ActionTextKey(
-                    label = "?123",
+                    label = "123",
                     palette = palette,
                     radius = radius,
                     modifier = Modifier.weight(1.25f),
-                ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SYMBOLS)) }
+                ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.NUMBER_PAD)) }
 
                 ActionTextKey(
                     label = leftPunct,
