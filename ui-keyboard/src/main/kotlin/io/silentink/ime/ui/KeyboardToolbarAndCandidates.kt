@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -74,160 +75,154 @@ fun KeyboardToolbarAndCandidates(
             .fillMaxWidth()
             .background(palette.toolbarBackground),
     ) {
-        if (incognitoActive || isHighSensitivityApp) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.5.dp)
-                    .background(palette.incognitoBadgeFg.copy(alpha = 0.5f)),
-            )
-        }
+        // Strictly constant 1.5dp top hairline (never changes IME window height)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.5.dp)
+                .background(
+                    if (incognitoActive || isHighSensitivityApp) palette.incognitoBadgeFg.copy(alpha = 0.55f)
+                    else palette.toolbarBackground,
+                ),
+        )
 
-        if (statusNotice != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(palette.incognitoBadgeBg)
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = statusNotice,
-                    color = palette.incognitoBadgeFg,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-
-        when {
-            snapshot.preedit.isNotEmpty() && !isPasswordMuted -> {
-                // Spaced syllable preedit strip
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = snapshot.displayPreedit.ifEmpty { snapshot.preedit },
-                        color = palette.accentKeyBackground,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text(
-                        text = when {
-                            isHighSensitivityApp -> "隔离·纯离线"
-                            incognitoActive -> "无痕·纯离线"
-                            snapshot.isCloudActive && snapshot.isCloudFetching -> "☁ 检索中"
-                            snapshot.isCloudActive -> "☁ 云增强"
-                            else -> "离线学习"
-                        },
-                        color = if (snapshot.isCloudActive && !incognitoActive && !isHighSensitivityApp) {
-                            palette.accentKeyBackground.copy(alpha = 0.9f)
-                        } else {
-                            palette.incognitoBadgeFg.copy(alpha = 0.85f)
-                        },
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { onAction(KeyboardAction.ClearComposition) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "清空重输",
-                            tint = palette.keySubText.copy(alpha = 0.8f),
-                            modifier = Modifier.size(14.dp),
-                        )
-                    }
-                }
-                // Candidate bar
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.dp)
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(candidateScrollState),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        snapshot.candidates.forEachIndexed { idx, candidate ->
-                            val isCloud = candidate.source == CandidateSource.CLOUD
+        // Strictly constant 56dp top strip across ALL states (composing, idle, associations, math, OTP, undo, notices)
+        // Eliminates the 18dp IME surface resize & screen flash on every word commit!
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                snapshot.preedit.isNotEmpty() && !isPasswordMuted -> {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Compact 18dp spaced syllable preedit strip
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(18.dp)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = snapshot.displayPreedit.ifEmpty { snapshot.preedit },
+                                color = palette.accentKeyBackground,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+                            Text(
+                                text = when {
+                                    isHighSensitivityApp -> "隔离·纯离线"
+                                    incognitoActive -> "无痕·纯离线"
+                                    snapshot.isCloudActive && snapshot.isCloudFetching -> "☁ 检索中"
+                                    snapshot.isCloudActive -> "☁ 云增强"
+                                    else -> "离线学习"
+                                },
+                                color = if (snapshot.isCloudActive && !incognitoActive && !isHighSensitivityApp) {
+                                    palette.accentKeyBackground.copy(alpha = 0.9f)
+                                } else {
+                                    palette.incognitoBadgeFg.copy(alpha = 0.85f)
+                                },
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .clickable { onAction(KeyboardAction.ClearComposition) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "清空重输",
+                                    tint = palette.keySubText.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                        }
+                        // 38dp Candidate bar (18 + 38 = 56dp exact)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(38.dp)
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (idx == 0) palette.keyBackground else palette.toolbarBackground)
-                                    .combinedClickable(
-                                        onClick = { onAction(KeyboardAction.SelectCandidate(idx)) },
-                                        onLongClick = {
-                                            if (candidate.comment == "常用") {
-                                                onAction(KeyboardAction.ForgetCandidate(idx))
-                                            }
-                                        },
-                                    )
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    .weight(1f)
+                                    .horizontalScroll(candidateScrollState),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(
-                                    text = candidate.text,
-                                    color = if (idx == 0) palette.accentKeyBackground else palette.keyText,
-                                    fontSize = 16.sp,
-                                    fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                                if (candidate.comment.isNotEmpty()) {
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = candidate.comment,
-                                        color = if (isCloud) {
-                                            palette.accentKeyBackground.copy(alpha = 0.85f)
-                                        } else {
-                                            palette.keySubText.copy(alpha = 0.72f)
+                                snapshot.candidates.forEachIndexed { idx, candidate ->
+                                    val isCloud = candidate.source == CandidateSource.CLOUD
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(if (idx == 0) palette.keyBackground else palette.toolbarBackground)
+                                            .combinedClickable(
+                                                onClick = { onAction(KeyboardAction.SelectCandidate(idx)) },
+                                                onLongClick = {
+                                                    if (candidate.comment == "常用") {
+                                                        onAction(KeyboardAction.ForgetCandidate(idx))
+                                                    }
+                                                },
+                                            )
+                                            .padding(horizontal = 11.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = candidate.text,
+                                            color = if (idx == 0) palette.accentKeyBackground else palette.keyText,
+                                            fontSize = 15.5.sp,
+                                            fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                        )
+                                        if (candidate.comment.isNotEmpty()) {
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = candidate.comment,
+                                                color = if (isCloud) {
+                                                    palette.accentKeyBackground.copy(alpha = 0.85f)
+                                                } else {
+                                                    palette.keySubText.copy(alpha = 0.72f)
+                                                },
+                                                fontSize = 10.sp,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (snapshot.candidates.size > 4) {
+                                val expanded = activePanel == KeyboardPanel.CANDIDATES_EXPANDED
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(palette.actionKeyBackground)
+                                        .clickable {
+                                            val next = if (expanded) KeyboardPanel.KEYBOARD else KeyboardPanel.CANDIDATES_EXPANDED
+                                            onAction(KeyboardAction.OpenPanel(next))
                                         },
-                                        fontSize = 10.sp,
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        contentDescription = "展开候选",
+                                        tint = palette.keyText,
+                                        modifier = Modifier.size(19.dp),
                                     )
                                 }
                             }
                         }
                     }
-                    if (snapshot.candidates.size > 4) {
-                        val expanded = activePanel == KeyboardPanel.CANDIDATES_EXPANDED
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.actionKeyBackground)
-                                .clickable {
-                                    val next = if (expanded) KeyboardPanel.KEYBOARD else KeyboardPanel.CANDIDATES_EXPANDED
-                                    onAction(KeyboardAction.OpenPanel(next))
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                contentDescription = "展开候选",
-                                tint = palette.keyText,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
                 }
-            }
 
             mathSuggestion != null && !isPasswordMuted -> {
                 // Offline inline calculator result bar (e.g. "128*36  =  4608")
@@ -555,6 +550,29 @@ fun KeyboardToolbarAndCandidates(
                     ) {
                         onAction(KeyboardAction.HideKeyboard)
                     }
+                }
+            }
+            }
+
+            // Status notice renders as an in-place overlay inside the fixed 56dp bar (ZERO height shift!)
+            if (statusNotice != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.incognitoBadgeBg)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = statusNotice,
+                        color = palette.incognitoBadgeFg,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
