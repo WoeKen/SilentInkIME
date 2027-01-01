@@ -26,6 +26,13 @@ class InlineMathEvaluatorTest {
         val m4 = InlineMathEvaluator.evaluateTrailing("100÷8")
         assertNotNull(m4)
         assertEquals("12.5", m4!!.resultText)
+        assertEquals(5, m4.replaceCharCount)
+
+        val m5 = InlineMathEvaluator.evaluateTrailing("200*15%")
+        assertNotNull(m5)
+        assertEquals("30", m5!!.resultText)
+        assertEquals("=30", m5.insertText)
+        assertEquals(7, m5.replaceCharCount)
     }
 
     @Test

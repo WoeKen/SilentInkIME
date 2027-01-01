@@ -317,7 +317,7 @@ fun StandardNumberPad(
     val radius = RoundedCornerShape(8.dp)
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     val totalHeight = if (isLandscape) 168.dp else 218.dp
-    val sideOperators = remember { listOf("+", "-", "*", "/", "=", "%", ":", "@", "#", "￥") }
+    val sideOperators = remember { listOf("+", "-", "*", "/", "=", "(", ")", "%", ":", "@", "#", "￥") }
     val digitRows = remember {
         listOf(
             listOf("1", "2", "3"),

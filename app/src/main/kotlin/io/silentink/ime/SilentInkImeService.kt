@@ -571,7 +571,25 @@ class SilentInkImeService :
 
             is KeyboardAction.ApplyMathResult -> {
                 mathSuggestion.value = null
+                lastSelfEditUptimeMs = SystemClock.uptimeMillis()
                 currentInputConnection?.commitText(action.insertText, 1)
+            }
+
+            is KeyboardAction.ReplaceMathResult -> {
+                mathSuggestion.value = null
+                val curIc = currentInputConnection
+                if (curIc != null) {
+                    lastSelfEditUptimeMs = SystemClock.uptimeMillis()
+                    curIc.beginBatchEdit()
+                    try {
+                        if (action.deleteCount > 0) {
+                            curIc.deleteSurroundingText(action.deleteCount, 0)
+                        }
+                        curIc.commitText(action.resultText, 1)
+                    } finally {
+                        curIc.endBatchEdit()
+                    }
+                }
             }
 
             is KeyboardAction.GlidePath -> {
@@ -805,6 +823,9 @@ class SilentInkImeService :
                 }
                 if (action.panel == KeyboardPanel.HANDWRITING) {
                     serviceScope.launch { app.handwritingEngine.ensureLoadedAsync() }
+                }
+                if (action.panel == KeyboardPanel.NUMBER_PAD) {
+                    refreshMathSuggestion()
                 }
                 activePanel.value = action.panel
                 if (action.panel == KeyboardPanel.VOICE) {

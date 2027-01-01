@@ -45,6 +45,7 @@ sealed interface KeyboardAction {
     data class ApplyOtpCode(val code: String) : KeyboardAction
     data object DismissOtpCode : KeyboardAction
     data class ApplyMathResult(val insertText: String) : KeyboardAction
+    data class ReplaceMathResult(val deleteCount: Int, val resultText: String) : KeyboardAction
     data class GlidePath(val normalizedPoints: List<TouchPoint>) : KeyboardAction
     data object Backspace : KeyboardAction
     data object DeleteWholeWord : KeyboardAction

@@ -267,6 +267,93 @@ fun KeyboardToolbarAndCandidates(
                     }
                 }
 
+            mathSuggestion != null && !isPasswordMuted &&
+                (activePanel == KeyboardPanel.KEYBOARD ||
+                    activePanel == KeyboardPanel.NUMBER_PAD ||
+                    activePanel == KeyboardPanel.SYMBOLS) -> {
+                // Offline inline calculator result bar (works in main keyboard, standalone 123 Number Pad & Symbols!)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (activePanel != KeyboardPanel.KEYBOARD) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.actionKeyBackground)
+                                .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD)) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "返回键盘",
+                                tint = palette.accentKeyBackground,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.keyBackground)
+                            .clickable { onAction(KeyboardAction.ApplyMathResult(mathSuggestion.insertText)) }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Calculate,
+                            contentDescription = "随手算",
+                            tint = palette.accentKeyBackground,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "${mathSuggestion.expression} = ${mathSuggestion.resultText}",
+                            color = palette.accentKeyBackground,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                    }
+                    if (mathSuggestion.replaceCharCount > 0) {
+                        SubPanelQuickChip(
+                            label = "仅结果",
+                            textColor = palette.keyText,
+                            palette = palette,
+                        ) {
+                            onAction(
+                                KeyboardAction.ReplaceMathResult(
+                                    deleteCount = mathSuggestion.replaceCharCount,
+                                    resultText = mathSuggestion.resultText,
+                                ),
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onAction(KeyboardAction.DismissAssociations) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭",
+                            tint = palette.keySubText,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+            }
+
             activePanel != KeyboardPanel.KEYBOARD && activePanel != KeyboardPanel.CANDIDATES_EXPANDED -> {
                 // Unified sub-panel navigation bar:
                 // Left: prominent "← <panel>" return pill; Right: contextual quick-switch + right-thumb ⌨ return + ⌄ hide
@@ -375,65 +462,6 @@ fun KeyboardToolbarAndCandidates(
                         ) {
                             onAction(KeyboardAction.HideKeyboard)
                         }
-                    }
-                }
-            }
-
-            mathSuggestion != null && !isPasswordMuted && activePanel == KeyboardPanel.KEYBOARD -> {
-                // Offline inline calculator result bar (e.g. "128*36  =  4608")
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .padding(horizontal = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.keyBackground)
-                            .clickable { onAction(KeyboardAction.ApplyMathResult(mathSuggestion.insertText)) }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Calculate,
-                            contentDescription = "随手算",
-                            tint = palette.accentKeyBackground,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "${mathSuggestion.expression} = ${mathSuggestion.resultText}",
-                            color = palette.accentKeyBackground,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "点击填入",
-                            color = palette.keySubText,
-                            fontSize = 11.sp,
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onAction(KeyboardAction.DismissAssociations) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭",
-                            tint = palette.keySubText,
-                            modifier = Modifier.size(18.dp),
-                        )
                     }
                 }
             }

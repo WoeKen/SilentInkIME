@@ -8,25 +8,26 @@ data class MathSuggestion(
     val expression: String,
     val resultText: String,
     val insertText: String,
+    val replaceCharCount: Int = 0,
 )
 
 /**
- * 100% offline zero-latency inline arithmetic evaluator for the candidate toolbar (v2.1.0).
- * Recognizes trailing expressions like "128*36=", "(299+88)*2", "1000÷8=" and formats clean results.
+ * 100% offline zero-latency inline arithmetic evaluator for the candidate toolbar & number pad (v2.2.7).
+ * Recognizes trailing expressions like "128*36=", "(299+88)*2", "200*15%", "1000÷8=" and formats clean results.
  */
 object InlineMathEvaluator {
 
-    private val TRAILING_EXPR_REGEX = Regex("""([0-9.(][0-9.+\-*/×÷()\s]{1,28}[0-9)])\s*(=)?$""")
-    private val OPERATOR_CHARS = setOf('+', '-', '*', '×', '/', '÷')
+    private val TRAILING_EXPR_REGEX = Regex("""([0-9.(][0-9.+\-*/×÷%()\s]{1,28}[0-9)%])\s*(=)?$""")
+    private val OPERATOR_CHARS = setOf('+', '-', '*', '×', '/', '÷', '%')
 
     fun evaluateTrailing(textBeforeCursor: String): MathSuggestion? {
-        if (textBeforeCursor.length < 3) return null
+        if (textBeforeCursor.length < 2) return null
         val tail = textBeforeCursor.takeLast(36)
         val match = TRAILING_EXPR_REGEX.find(tail) ?: return null
         val rawExpr = match.groupValues[1].trim()
         val hasEquals = match.groupValues[2] == "="
 
-        // Must contain at least one binary operator (avoid triggering on plain numbers or phone numbers)
+        // Must contain at least one binary operator or percentage (avoid triggering on plain numbers or phone numbers)
         val hasOp = rawExpr.drop(1).any { it in OPERATOR_CHARS }
         if (!hasOp) return null
         // Avoid triggering on dates like 2026-12-31 (two dashes with 4-digit year prefix)
@@ -46,6 +47,7 @@ object InlineMathEvaluator {
             expression = rawExpr,
             resultText = formatted,
             insertText = insert,
+            replaceCharCount = match.value.length,
         )
     }
 
@@ -116,22 +118,29 @@ object InlineMathEvaluator {
                 pos++
                 return parseFactor()?.let { -it }
             }
+            var value: Double
             if (s[pos] == '(') {
                 pos++
                 val inner = parseExpression() ?: return null
                 if (pos >= s.length || s[pos] != ')') return null
                 pos++
-                return inner
+                value = inner
+            } else {
+                val start = pos
+                var dotCount = 0
+                while (pos < s.length && (s[pos].isDigit() || s[pos] == '.')) {
+                    if (s[pos] == '.') dotCount++
+                    if (dotCount > 1) return null
+                    pos++
+                }
+                if (pos == start) return null
+                value = s.substring(start, pos).toDoubleOrNull() ?: return null
             }
-            val start = pos
-            var dotCount = 0
-            while (pos < s.length && (s[pos].isDigit() || s[pos] == '.')) {
-                if (s[pos] == '.') dotCount++
-                if (dotCount > 1) return null
+            while (pos < s.length && s[pos] == '%') {
                 pos++
+                value /= 100.0
             }
-            if (pos == start) return null
-            return s.substring(start, pos).toDoubleOrNull()
+            return value
         }
     }
 }
