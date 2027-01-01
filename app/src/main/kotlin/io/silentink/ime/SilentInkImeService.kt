@@ -107,6 +107,8 @@ class SilentInkImeService :
     private var lastChineseSchema: InputSchema = InputSchema.PINYIN_26
     private var assistantSourceCharCount: Int = 0
     private var assistantSourceWasSelection: Boolean = false
+    // Ephemeral RAM-only per-session unlock for Translate/AI inside sensitive/GFW apps (NEVER persisted!)
+    private var assistantUnlockedOnceInSession: Boolean = false
     private var lastBurnedOtpCode: String? = null
     private var lastEmptySpaceTimestampMs: Long = 0L
     private var lastSelfEditUptimeMs: Long = 0L
@@ -133,6 +135,7 @@ class SilentInkImeService :
                 app.handwritingEngine.clearCloudMemoryCache()
                 handwritingJob?.cancel()
                 assistantJob?.cancel()
+                assistantUnlockedOnceInSession = false
                 assistantState.value = AssistantUiState()
                 handwritingCloudFetching.value = false
                 handwritingCandidates.value = emptyList()
@@ -282,6 +285,9 @@ class SilentInkImeService :
         fieldPolicy.value = policy
         activePanel.value = KeyboardPanel.KEYBOARD
         selectingMode.value = false
+        assistantUnlockedOnceInSession = false
+        assistantJob?.cancel()
+        assistantState.value = AssistantUiState()
         app.clipboardManager.purgeExpired()
 
         applyFlagSecurePolicy(settings.privacy.shouldApplyFlagSecure(policy))
@@ -313,6 +319,9 @@ class SilentInkImeService :
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
         backConsumedOnDown = false
+        assistantUnlockedOnceInSession = false
+        assistantJob?.cancel()
+        assistantState.value = AssistantUiState()
         app.voiceEngine.cancelAndShred()
         handwritingCandidates.value = emptyList()
         serviceScope.launch {
@@ -331,6 +340,8 @@ class SilentInkImeService :
                 backConsumedOnDown = true
                 app.voiceEngine.cancelAndShred()
                 handwritingCandidates.value = emptyList()
+                assistantUnlockedOnceInSession = false
+                assistantJob?.cancel()
                 activePanel.value = KeyboardPanel.KEYBOARD
                 return true
             }
@@ -903,6 +914,13 @@ class SilentInkImeService :
                 }
             }
 
+            is KeyboardAction.AssistantUnlockOnce -> {
+                if (!fieldPolicy.value.isPasswordField) {
+                    assistantUnlockedOnceInSession = true
+                    loadAssistantSourceFromEditor()
+                }
+            }
+
             is KeyboardAction.AssistantLoadFromEditor -> {
                 loadAssistantSourceFromEditor()
             }
@@ -943,8 +961,11 @@ class SilentInkImeService :
                     refreshMathSuggestion()
                 }
                 if (action.panel == KeyboardPanel.TRANSLATE_AI) {
+                    // Always start locked in sensitive/GFW/incognito sessions so the user must re-confirm every time
+                    assistantUnlockedOnceInSession = false
                     loadAssistantSourceFromEditor()
                 } else {
+                    assistantUnlockedOnceInSession = false
                     assistantJob?.cancel()
                 }
                 activePanel.value = action.panel
@@ -1007,6 +1028,7 @@ class SilentInkImeService :
                 app.handwritingEngine.clearCloudMemoryCache()
                 handwritingJob?.cancel()
                 assistantJob?.cancel()
+                assistantUnlockedOnceInSession = false
                 assistantState.value = AssistantUiState()
                 handwritingCloudFetching.value = false
                 handwritingCandidates.value = emptyList()
@@ -1171,14 +1193,37 @@ class SilentInkImeService :
         shiftState.value = if (atSentenceStart) ShiftState.UPPER_ONCE else ShiftState.LOWER
     }
 
+    private fun isDomesticAiEndpoint(endpoint: String): Boolean {
+        val lower = endpoint.lowercase()
+        return lower.contains("siliconflow.cn") ||
+            lower.contains("bigmodel.cn") ||
+            lower.contains("deepseek.com") ||
+            lower.contains("dashscope.aliyuncs.com") ||
+            lower.contains("moonshot.cn") ||
+            lower.contains("baidubce.com")
+    }
+
     private fun loadAssistantSourceFromEditor() {
         val settings = app.settingsStore.settings.value
         val policy = fieldPolicy.value
         val hasKey = settings.privacy.aiConfig.apiKey.isNotBlank()
-        if (!settings.privacy.canUseExplicitAssistant(policy)) {
+        val isDomestic = isDomesticAiEndpoint(settings.privacy.aiConfig.apiEndpoint)
+        if (policy.isPasswordField) {
             assistantSourceCharCount = 0
             assistantSourceWasSelection = false
             assistantState.value = AssistantUiState(blockedByPassword = true, hasAiKey = hasKey)
+            return
+        }
+        val needsWarning = settings.privacy.requiresSensitiveAssistantWarning(policy)
+        if (needsWarning && !assistantUnlockedOnceInSession) {
+            // Do NOT read editor text while locked in sensitive/GFW/incognito sessions
+            assistantSourceCharCount = 0
+            assistantSourceWasSelection = false
+            assistantState.value = AssistantUiState(
+                requiresSensitiveUnlock = true,
+                isDomesticAiEndpoint = isDomestic,
+                hasAiKey = hasKey,
+            )
             return
         }
         val ic = currentInputConnection
@@ -1200,6 +1245,8 @@ class SilentInkImeService :
         assistantState.value = AssistantUiState(
             sourceText = source,
             activeTask = defaultTask,
+            sensitiveSessionActive = needsWarning && assistantUnlockedOnceInSession,
+            isDomesticAiEndpoint = isDomestic,
             hasAiKey = hasKey,
         )
     }
@@ -1207,8 +1254,8 @@ class SilentInkImeService :
     private fun runAssistantTask(task: AssistantTask, providedSource: String) {
         val settings = app.settingsStore.settings.value
         val policy = fieldPolicy.value
-        if (!settings.privacy.canUseExplicitAssistant(policy)) {
-            assistantState.value = AssistantUiState(blockedByPassword = true)
+        if (!settings.privacy.canUseExplicitAssistant(policy, unlockedOnceInSensitiveSession = assistantUnlockedOnceInSession)) {
+            loadAssistantSourceFromEditor()
             return
         }
         val source = providedSource.trim()
@@ -1275,6 +1322,8 @@ class SilentInkImeService :
         }
         assistantSourceCharCount = 0
         assistantSourceWasSelection = false
+        // Immediately re-lock after applying result in sensitive/GFW/incognito sessions
+        assistantUnlockedOnceInSession = false
         assistantState.value = AssistantUiState(
             hasAiKey = app.settingsStore.settings.value.privacy.aiConfig.apiKey.isNotBlank(),
         )

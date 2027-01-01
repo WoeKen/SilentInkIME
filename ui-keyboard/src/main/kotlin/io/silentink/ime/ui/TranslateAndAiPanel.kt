@@ -76,6 +76,103 @@ fun TranslateAndAiPanel(
         return
     }
 
+    if (state.requiresSensitiveUnlock) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(panelHeight)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Security,
+                        contentDescription = "敏感场景保护",
+                        tint = palette.incognitoBadgeFg,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "翻墙 / 敏感场景 · 翻译与 AI 默认已禁用",
+                        color = palette.keyText,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = "• 当前处于敏感隔离 App 或无痕模式，输入框内容未读取且绝不自动联网。",
+                    color = palette.keySubText,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                )
+                Text(
+                    text = "• 若确认内容已脱敏且确需使用，可仅本次临时解除；退出面板、上屏、切框或熄屏后会立即重新锁定（每次均需重新确认）。",
+                    color = palette.keySubText,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                )
+                if (state.isDomesticAiEndpoint && state.hasAiKey) {
+                    Text(
+                        text = "• 安全提醒：当前 AI 接口为国内节点，敏感场景慎用 AI 润色，建议仅用代理翻译或更换海外接口。",
+                        color = palette.dangerAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 15.sp,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(palette.accentKeyBackground)
+                        .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD)) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "保持禁用，返回键盘",
+                        color = palette.accentKeyText,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(palette.actionKeyBackground)
+                        .border(0.6.dp, palette.dangerAccent.copy(alpha = 0.55f), RoundedCornerShape(9.dp))
+                        .clickable { onAction(KeyboardAction.AssistantUnlockOnce) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "仅本次临时解除",
+                        color = palette.dangerAccent,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -83,6 +180,20 @@ fun TranslateAndAiPanel(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        if (state.sensitiveSessionActive) {
+            Text(
+                text = if (state.isDomesticAiEndpoint && state.hasAiKey) {
+                    "⚠ 敏感场景单次已临时解锁（退出即重锁）· 当前 AI 为国内节点请慎用"
+                } else {
+                    "⚠ 敏感场景单次已临时解锁 · 退出面板或上屏后将自动重新禁用"
+                },
+                color = palette.dangerAccent,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         // Source preview bar (auto-loaded from active input box / selection)
         Row(
             modifier = Modifier

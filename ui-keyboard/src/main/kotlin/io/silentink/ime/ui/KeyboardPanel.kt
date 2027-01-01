@@ -56,6 +56,9 @@ data class AssistantUiState(
     val statusNote: String = "",
     val errorMessage: String? = null,
     val blockedByPassword: Boolean = false,
+    val requiresSensitiveUnlock: Boolean = false,
+    val sensitiveSessionActive: Boolean = false,
+    val isDomesticAiEndpoint: Boolean = false,
     val hasAiKey: Boolean = false,
 )
 
@@ -89,6 +92,7 @@ sealed interface KeyboardAction {
     data class EmojiSelected(val emoji: String) : KeyboardAction
     data class RunAssistant(val task: AssistantTask, val sourceText: String) : KeyboardAction
     data class AssistantApplyResult(val text: String, val replaceSource: Boolean) : KeyboardAction
+    data object AssistantUnlockOnce : KeyboardAction
     data object AssistantLoadFromEditor : KeyboardAction
     data object AssistantClear : KeyboardAction
     data class OpenPanel(val panel: KeyboardPanel) : KeyboardAction

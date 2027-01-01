@@ -140,12 +140,30 @@ data class PrivacyConfig(
     }
 
     /**
-     * Explicit user-initiated Translate / AI Rewrite policy:
-     * NEVER runs passively during typing; allowed only when the user explicitly opens the Translate/AI panel
-     * and taps an action, and ALWAYS strictly hard-blocked inside password fields.
+     * Whether opening the Translate / AI panel requires an explicit per-session security warning
+     * and one-time unlock confirmation (never persisted to disk).
      */
-    fun canUseExplicitAssistant(fieldPolicy: FieldPrivacyPolicy): Boolean {
-        return !fieldPolicy.isPasswordField
+    fun requiresSensitiveAssistantWarning(fieldPolicy: FieldPrivacyPolicy): Boolean {
+        if (fieldPolicy.isPasswordField) return false
+        return incognitoMode || fieldPolicy.forceIncognito || fieldPolicy.isHighSensitivityApp
+    }
+
+    /**
+     * Explicit user-initiated Translate / AI Rewrite policy (v2.3.2):
+     * - ALWAYS strictly hard-blocked inside password fields (no override possible).
+     * - In incognito mode or 42+ sensitive/GFW isolated apps: DISABLED by default; ONLY permitted
+     *   after the user explicitly reads the security warning and unlocks for the current single session.
+     * - In everyday non-incognito apps: allowed on explicit user tap.
+     */
+    fun canUseExplicitAssistant(
+        fieldPolicy: FieldPrivacyPolicy,
+        unlockedOnceInSensitiveSession: Boolean = false,
+    ): Boolean {
+        if (fieldPolicy.isPasswordField) return false
+        if (requiresSensitiveAssistantWarning(fieldPolicy)) {
+            return unlockedOnceInSensitiveSession
+        }
+        return true
     }
 
     /** Effective FLAG_SECURE decision for the current input window. */

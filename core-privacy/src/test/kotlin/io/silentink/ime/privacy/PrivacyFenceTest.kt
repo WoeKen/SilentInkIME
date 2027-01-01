@@ -105,17 +105,32 @@ class PrivacyFenceTest {
             ),
         )
 
-        // Explicit user-tapped Translate / AI assistant fence verification
+        // Explicit user-tapped Translate / AI assistant fence verification (v2.3.2 per-session warning gate)
         assertTrue("Explicit assistant allowed in everyday app", dailyCloudConfig.canUseExplicitAssistant(everydayField))
+        assertFalse("Everyday non-incognito needs no sensitive unlock gate", dailyCloudConfig.requiresSensitiveAssistantWarning(everydayField))
+
+        val telegramPolicy = FieldPrivacyPolicy(
+            packageName = "org.telegram.messenger",
+            isHighSensitivityApp = true,
+            forceIncognito = true,
+        )
+        assertTrue("Telegram MUST trigger sensitive warning gate", dailyCloudConfig.requiresSensitiveAssistantWarning(telegramPolicy))
+        assertFalse("Explicit assistant MUST be disabled by default in Telegram", dailyCloudConfig.canUseExplicitAssistant(telegramPolicy))
         assertTrue(
-            "Explicit assistant allowed on user tap in Telegram (while passive cloud stays hard-blocked)",
-            dailyCloudConfig.canUseExplicitAssistant(
-                FieldPrivacyPolicy(packageName = "org.telegram.messenger", isHighSensitivityApp = true, forceIncognito = true),
-            ),
+            "Explicit assistant allowed ONLY after per-session temporary unlock in Telegram",
+            dailyCloudConfig.canUseExplicitAssistant(telegramPolicy, unlockedOnceInSensitiveSession = true),
+        )
+        assertTrue(
+            "Global incognito MUST trigger sensitive warning gate",
+            dailyCloudConfig.copy(incognitoMode = true).requiresSensitiveAssistantWarning(everydayField),
         )
         assertFalse(
-            "Explicit assistant MUST be hard-blocked in password field",
-            dailyCloudConfig.canUseExplicitAssistant(everydayField.copy(isPasswordField = true)),
+            "Explicit assistant disabled by default in incognito",
+            dailyCloudConfig.copy(incognitoMode = true).canUseExplicitAssistant(everydayField),
+        )
+        assertFalse(
+            "Explicit assistant MUST remain hard-blocked in password field even with unlock flag",
+            dailyCloudConfig.canUseExplicitAssistant(everydayField.copy(isPasswordField = true), unlockedOnceInSensitiveSession = true),
         )
     }
 }
