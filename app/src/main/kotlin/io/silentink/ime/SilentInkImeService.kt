@@ -37,6 +37,8 @@ import io.silentink.ime.privacy.FieldPrivacyClassifier
 import io.silentink.ime.privacy.FieldPrivacyPolicy
 import io.silentink.ime.privacy.OtpCodeExtractor
 import io.silentink.ime.privacy.OtpSuggestion
+import io.silentink.ime.privacy.SensitiveReason
+import io.silentink.ime.privacy.ZeroLogClipboardManager
 import io.silentink.ime.rime.InlineMathEvaluator
 import io.silentink.ime.rime.InputSchema
 import io.silentink.ime.rime.MathSuggestion
@@ -45,6 +47,7 @@ import io.silentink.ime.ui.AssistantUiState
 import io.silentink.ime.ui.EditCommand
 import io.silentink.ime.ui.KeyboardAction
 import io.silentink.ime.ui.KeyboardPanel
+import io.silentink.ime.ui.QuickPasteSuggestion
 import io.silentink.ime.ui.ShiftState
 import io.silentink.ime.ui.SilentInkKeyboardRoot
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -103,6 +106,7 @@ class SilentInkImeService :
     private val toolbarNotice = MutableStateFlow<String?>(null)
     private val undoDeleteBuffer = MutableStateFlow<String?>(null)
     private val otpSuggestion = MutableStateFlow<OtpSuggestion?>(null)
+    private val quickPasteSuggestion = MutableStateFlow<QuickPasteSuggestion?>(null)
     private val mathSuggestion = MutableStateFlow<MathSuggestion?>(null)
     private var lastChineseSchema: InputSchema = InputSchema.PINYIN_26
     private var assistantSourceCharCount: Int = 0
@@ -110,6 +114,7 @@ class SilentInkImeService :
     // Ephemeral RAM-only per-session unlock for Translate/AI inside sensitive/GFW apps (NEVER persisted!)
     private var assistantUnlockedOnceInSession: Boolean = false
     private var lastBurnedOtpCode: String? = null
+    private var lastHandledQuickPasteHash: Int = 0
     private var lastEmptySpaceTimestampMs: Long = 0L
     private var lastSelfEditUptimeMs: Long = 0L
     private var backConsumedOnDown: Boolean = false
@@ -120,9 +125,14 @@ class SilentInkImeService :
     private val actionQueue = Channel<KeyboardAction>(Channel.UNLIMITED)
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        val privacy = app.settingsStore.settings.value.privacy
-        if (!privacy.clipboardBackgroundListen) return@OnPrimaryClipChangedListener
-        captureCurrentSystemClipboard()
+        val settings = app.settingsStore.settings.value
+        val privacy = settings.privacy
+        if (privacy.clipboardBackgroundListen || isInputViewShown) {
+            captureCurrentSystemClipboard()
+        }
+        if (isInputViewShown) {
+            inspectClipboardForTopBar(settings, fieldPolicy.value, isLiveClipEvent = true)
+        }
     }
 
     private val screenOffReceiver = object : BroadcastReceiver() {
@@ -137,10 +147,13 @@ class SilentInkImeService :
                 assistantJob?.cancel()
                 assistantUnlockedOnceInSession = false
                 assistantState.value = AssistantUiState()
+                quickPasteSuggestion.value = null
+                otpSuggestion.value = null
                 handwritingCloudFetching.value = false
                 handwritingCandidates.value = emptyList()
                 undoDeleteBuffer.value = null
                 otpSuggestion.value = null
+                quickPasteSuggestion.value = null
                 mathSuggestion.value = null
                 serviceScope.launch { app.rimeEngine.clearComposition() }
             }
@@ -245,6 +258,7 @@ class SilentInkImeService :
                 val notice by toolbarNotice.collectAsState()
                 val undoPreview by undoDeleteBuffer.collectAsState()
                 val activeOtp by otpSuggestion.collectAsState()
+                val activeQuickPaste by quickPasteSuggestion.collectAsState()
                 val activeMath by mathSuggestion.collectAsState()
 
                 SilentInkKeyboardRoot(
@@ -266,6 +280,7 @@ class SilentInkImeService :
                     statusNotice = notice,
                     undoDeletePreview = undoPreview,
                     otpSuggestion = activeOtp,
+                    quickPasteSuggestion = activeQuickPaste,
                     mathSuggestion = activeMath,
                     onNavBarColorSync = ::syncNavigationBarColor,
                     onAction = ::handleAction,
@@ -293,7 +308,7 @@ class SilentInkImeService :
         applyFlagSecurePolicy(settings.privacy.shouldApplyFlagSecure(policy))
         mathSuggestion.value = null
         lastEmptySpaceTimestampMs = 0L
-        inspectOnDemandOtpFromClipboard(settings, policy)
+        inspectClipboardForTopBar(settings, policy, isLiveClipEvent = false)
         refreshEnglishAutoCap()
 
         serviceScope.launch {
@@ -421,23 +436,74 @@ class SilentInkImeService :
         }
     }
 
-    private fun inspectOnDemandOtpFromClipboard(settings: AppSettings, policy: FieldPrivacyPolicy) {
-        if (!settings.ui.smartOtpBannerEnabled || policy.isPasswordField || policy.isHighSensitivityApp) {
+    private fun inspectClipboardForTopBar(
+        settings: AppSettings,
+        policy: FieldPrivacyPolicy,
+        isLiveClipEvent: Boolean,
+    ) {
+        if (policy.isPasswordField) {
             otpSuggestion.value = null
+            quickPasteSuggestion.value = null
             return
         }
         val clip = runCatching { systemClipboard.primaryClip }.getOrNull()
-        val text = if (clip != null && clip.itemCount > 0) {
-            runCatching { clip.getItemAt(0).coerceToText(this) }.getOrNull()
+        val rawText = if (clip != null && clip.itemCount > 0) {
+            runCatching { clip.getItemAt(0).coerceToText(this)?.toString() }.getOrNull()
         } else {
             null
         }
-        val extracted = OtpCodeExtractor.extract(text)
-        otpSuggestion.value = if (extracted != null && extracted.code != lastBurnedOtpCode) {
-            extracted
-        } else {
-            null
+        val trimmed = rawText?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            otpSuggestion.value = null
+            quickPasteSuggestion.value = null
+            return
         }
+
+        // 1. Dedicated OTP banner takes priority in non-isolated everyday apps
+        if (settings.ui.smartOtpBannerEnabled && !policy.isHighSensitivityApp) {
+            val extracted = OtpCodeExtractor.extract(trimmed)
+            if (extracted != null && extracted.code != lastBurnedOtpCode) {
+                otpSuggestion.value = extracted
+                quickPasteSuggestion.value = null
+                return
+            }
+        }
+        otpSuggestion.value = null
+
+        // 2. Live 1-tap quick-paste suggestion chip (fresh within 3 min or live copy event, not already pasted/dismissed)
+        val clipHash = rawText!!.hashCode()
+        if (!isLiveClipEvent && clipHash == lastHandledQuickPasteHash) {
+            quickPasteSuggestion.value = null
+            return
+        }
+        if (!isLiveClipEvent) {
+            val clipTime = runCatching { clip!!.description.timestamp }.getOrDefault(0L)
+            val ageMs = System.currentTimeMillis() - clipTime
+            if (clipTime > 0L && ageMs > QUICK_PASTE_FRESHNESS_MS) {
+                quickPasteSuggestion.value = null
+                return
+            }
+        }
+
+        val isSystemSensitive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            clip?.description?.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+        } else {
+            false
+        }
+        val sensitiveReason = ZeroLogClipboardManager.detectSensitiveContent(trimmed)
+        val shouldMask = isSystemSensitive ||
+            (settings.privacy.clipboardFilterSensitive && sensitiveReason != SensitiveReason.NONE)
+
+        val singleLinePreview = if (shouldMask) {
+            "••••••（已遮蔽敏感内容）"
+        } else {
+            trimmed.replace(Regex("""\s+"""), " ").take(42)
+        }
+        quickPasteSuggestion.value = QuickPasteSuggestion(
+            text = rawText,
+            previewText = singleLinePreview,
+            isMaskedSensitive = shouldMask,
+        )
     }
 
     private fun refreshMathSuggestion() {
@@ -537,6 +603,7 @@ class SilentInkImeService :
         when (action) {
             is KeyboardAction.KeyChar -> {
                 dismissToolbarNotice()
+                quickPasteSuggestion.value = null
                 undoDeleteBuffer.value = null
                 mathSuggestion.value = null
                 lastEmptySpaceTimestampMs = 0L
@@ -599,6 +666,23 @@ class SilentInkImeService :
 
             is KeyboardAction.DismissOtpCode -> {
                 otpSuggestion.value = null
+            }
+
+            is KeyboardAction.ApplyQuickPaste -> {
+                lastHandledQuickPasteHash = action.text.hashCode()
+                quickPasteSuggestion.value = null
+                lastSelfEditUptimeMs = SystemClock.uptimeMillis()
+                currentInputConnection?.commitText(action.text, 1)
+                if (app.settingsStore.settings.value.privacy.clipboardBurnAfterPaste) {
+                    wipeSystemClipboard()
+                    showToolbarNotice("已粘贴并即刻焚毁剪贴板")
+                }
+                refreshMathSuggestion()
+            }
+
+            is KeyboardAction.DismissQuickPaste -> {
+                quickPasteSuggestion.value?.let { lastHandledQuickPasteHash = it.text.hashCode() }
+                quickPasteSuggestion.value = null
             }
 
             is KeyboardAction.ApplyMathResult -> {
@@ -1030,6 +1114,8 @@ class SilentInkImeService :
                 assistantJob?.cancel()
                 assistantUnlockedOnceInSession = false
                 assistantState.value = AssistantUiState()
+                quickPasteSuggestion.value = null
+                otpSuggestion.value = null
                 handwritingCloudFetching.value = false
                 handwritingCandidates.value = emptyList()
                 undoDeleteBuffer.value = null
@@ -1345,6 +1431,7 @@ class SilentInkImeService :
     }
 
     companion object {
+        private const val QUICK_PASTE_FRESHNESS_MS = 180_000L
         private val AUTO_COMMIT_PUNCTUATION = setOf('，', '。', '？', '！', '；', '：', '、', ',', '.', '?', '!', ';')
         private val PAIRED_PUNCTUATION = setOf("（）", "“”", "《》", "【】", "「」", "『』", "‘’", "()", "[]", "{}")
     }

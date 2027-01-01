@@ -62,11 +62,19 @@ data class AssistantUiState(
     val hasAiKey: Boolean = false,
 )
 
+data class QuickPasteSuggestion(
+    val text: String,
+    val previewText: String,
+    val isMaskedSensitive: Boolean = false,
+)
+
 sealed interface KeyboardAction {
     data class KeyChar(val ch: Char, val altChar: Char? = null) : KeyboardAction
     data class CommitDirect(val text: String) : KeyboardAction
     data class ApplyOtpCode(val code: String) : KeyboardAction
     data object DismissOtpCode : KeyboardAction
+    data class ApplyQuickPaste(val text: String) : KeyboardAction
+    data object DismissQuickPaste : KeyboardAction
     data class ApplyMathResult(val insertText: String) : KeyboardAction
     data class ReplaceMathResult(val deleteCount: Int, val resultText: String) : KeyboardAction
     data class GlidePath(val normalizedPoints: List<TouchPoint>) : KeyboardAction

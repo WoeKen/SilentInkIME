@@ -65,6 +65,7 @@ fun KeyboardToolbarAndCandidates(
     statusNotice: String?,
     undoDeletePreview: String?,
     otpSuggestion: OtpSuggestion? = null,
+    quickPasteSuggestion: QuickPasteSuggestion? = null,
     mathSuggestion: MathSuggestion? = null,
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
@@ -533,6 +534,67 @@ fun KeyboardToolbarAndCandidates(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "忽略验证码",
+                            tint = palette.keySubText,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+
+            quickPasteSuggestion != null && !isPasswordMuted && activePanel == KeyboardPanel.KEYBOARD -> {
+                // Live 1-tap quick-paste suggestion bar (Sogou / Gboard / WeChat standard; masks secrets!)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.keyBackground)
+                            .clickable { onAction(KeyboardAction.ApplyQuickPaste(quickPasteSuggestion.text)) }
+                            .padding(horizontal = 11.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = if (quickPasteSuggestion.isMaskedSensitive) Icons.Rounded.Security else Icons.Rounded.ContentPaste,
+                            contentDescription = "快捷粘贴",
+                            tint = if (quickPasteSuggestion.isMaskedSensitive) palette.incognitoBadgeFg else palette.accentKeyBackground,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "粘贴",
+                            color = palette.accentKeyBackground,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = quickPasteSuggestion.previewText,
+                            color = palette.keyText,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onAction(KeyboardAction.DismissQuickPaste) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭粘贴提示",
                             tint = palette.keySubText,
                             modifier = Modifier.size(18.dp),
                         )
