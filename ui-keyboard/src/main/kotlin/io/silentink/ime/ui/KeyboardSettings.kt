@@ -29,6 +29,8 @@ data class KeyboardUiConfig(
     val keyHorizontalGapDp: Int = 5,
     val keyVerticalGapDp: Int = 8,
     val showKeyBorders: Boolean = false,
+    val keyElevationShadowEnabled: Boolean = true,
+    val keyPopupEnabled: Boolean = true,
     val showNumberRow: Boolean = false,
     val hapticFeedbackEnabled: Boolean = true,
     val keyClickSoundEnabled: Boolean = false,

@@ -7,6 +7,13 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
 import android.view.SoundEffectConstants
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -173,88 +180,98 @@ fun SilentInkKeyboardRoot(
                         )
                     }
 
-                    else -> when (activePanel) {
-                        KeyboardPanel.CANDIDATES_EXPANDED -> ExpandedCandidatesPanel(
-                            candidates = snapshot.candidates,
-                            palette = palette,
-                            onAction = dispatchWithFeedback,
-                        )
+                    else -> AnimatedContent(
+                        targetState = activePanel,
+                        transitionSpec = {
+                            (fadeIn(tween(135, easing = FastOutSlowInEasing)) +
+                                slideInVertically(tween(135, easing = FastOutSlowInEasing)) { it / 14 }) togetherWith
+                                fadeOut(tween(95, easing = FastOutSlowInEasing))
+                        },
+                        label = "imePanelTransition",
+                    ) { targetPanel ->
+                        when (targetPanel) {
+                            KeyboardPanel.CANDIDATES_EXPANDED -> ExpandedCandidatesPanel(
+                                candidates = snapshot.candidates,
+                                palette = palette,
+                                onAction = dispatchWithFeedback,
+                            )
 
-                        KeyboardPanel.CLIPBOARD -> ClipboardPanel(
-                            entries = clipboardEntries,
-                            burnAfterPaste = clipboardBurnAfterPaste,
-                            palette = palette,
-                            onAction = dispatchWithFeedback,
-                        )
+                            KeyboardPanel.CLIPBOARD -> ClipboardPanel(
+                                entries = clipboardEntries,
+                                burnAfterPaste = clipboardBurnAfterPaste,
+                                palette = palette,
+                                onAction = dispatchWithFeedback,
+                            )
 
-                        KeyboardPanel.EMOJI -> EmojiAndSymbolsPanel(
-                            startOnSymbols = false,
-                            autoReturnAfterSymbol = uiConfig.autoReturnAfterSymbol,
-                            palette = palette,
-                            onAction = dispatchWithFeedback,
-                        )
+                            KeyboardPanel.EMOJI -> EmojiAndSymbolsPanel(
+                                startOnSymbols = false,
+                                autoReturnAfterSymbol = uiConfig.autoReturnAfterSymbol,
+                                palette = palette,
+                                onAction = dispatchWithFeedback,
+                            )
 
-                        KeyboardPanel.SYMBOLS -> EmojiAndSymbolsPanel(
-                            startOnSymbols = true,
-                            autoReturnAfterSymbol = uiConfig.autoReturnAfterSymbol,
-                            palette = palette,
-                            onAction = dispatchWithFeedback,
-                        )
+                            KeyboardPanel.SYMBOLS -> EmojiAndSymbolsPanel(
+                                startOnSymbols = true,
+                                autoReturnAfterSymbol = uiConfig.autoReturnAfterSymbol,
+                                palette = palette,
+                                onAction = dispatchWithFeedback,
+                            )
 
-                        KeyboardPanel.TEXT_EDIT -> TextEditPanel(
-                            selectingMode = selectingMode,
-                            palette = palette,
-                            onAction = dispatchWithFeedback,
-                        )
+                            KeyboardPanel.TEXT_EDIT -> TextEditPanel(
+                                selectingMode = selectingMode,
+                                palette = palette,
+                                onAction = dispatchWithFeedback,
+                            )
 
-                        KeyboardPanel.VOICE -> OfflineVoicePanel(
-                            voiceState = voiceState,
-                            palette = palette,
-                            onAction = dispatchWithFeedback,
-                        )
+                            KeyboardPanel.VOICE -> OfflineVoicePanel(
+                                voiceState = voiceState,
+                                palette = palette,
+                                onAction = dispatchWithFeedback,
+                            )
 
-                        KeyboardPanel.HANDWRITING -> OfflineHandwritingPanel(
-                            candidates = handwritingCandidates,
-                            palette = palette,
-                            onAction = dispatchWithFeedback,
-                        )
+                            KeyboardPanel.HANDWRITING -> OfflineHandwritingPanel(
+                                candidates = handwritingCandidates,
+                                palette = palette,
+                                onAction = dispatchWithFeedback,
+                            )
 
-                        KeyboardPanel.SCHEMA_PICKER -> SchemaAndModePickerPanel(
-                            currentSchema = snapshot.schema,
-                            currentMode = uiConfig.displayMode,
-                            palette = palette,
-                            onAction = dispatchWithFeedback,
-                        )
+                            KeyboardPanel.SCHEMA_PICKER -> SchemaAndModePickerPanel(
+                                currentSchema = snapshot.schema,
+                                currentMode = uiConfig.displayMode,
+                                palette = palette,
+                                onAction = dispatchWithFeedback,
+                            )
 
-                        KeyboardPanel.MORE_TOOLS -> MoreToolsPanel(
-                            incognitoActive = incognitoActive,
-                            schemaBadge = snapshot.schema.shortBadge,
-                            modeLabel = uiConfig.displayMode.displayName,
-                            palette = palette,
-                            onAction = dispatchWithFeedback,
-                        )
+                            KeyboardPanel.MORE_TOOLS -> MoreToolsPanel(
+                                incognitoActive = incognitoActive,
+                                schemaBadge = snapshot.schema.shortBadge,
+                                modeLabel = uiConfig.displayMode.displayName,
+                                palette = palette,
+                                onAction = dispatchWithFeedback,
+                            )
 
-                        KeyboardPanel.KEYBOARD -> {
-                            when (snapshot.schema.layoutType) {
-                                LayoutFamily.T9_9KEY -> T9NineKeyLayout(
-                                    snapshot = snapshot,
-                                    uiConfig = uiConfig,
-                                    palette = palette,
-                                    onAction = dispatchWithFeedback,
-                                )
+                            KeyboardPanel.KEYBOARD -> {
+                                when (snapshot.schema.layoutType) {
+                                    LayoutFamily.T9_9KEY -> T9NineKeyLayout(
+                                        snapshot = snapshot,
+                                        uiConfig = uiConfig,
+                                        palette = palette,
+                                        onAction = dispatchWithFeedback,
+                                    )
 
-                                LayoutFamily.QWERTY_26,
-                                LayoutFamily.CODING_EN,
-                                -> QwertyAndCodingLayout(
-                                    schema = snapshot.schema,
-                                    shiftState = shiftState,
-                                    editorAction = fieldPolicy.editorAction,
-                                    isUriField = fieldPolicy.isUriField,
-                                    isEmailField = fieldPolicy.isEmailField,
-                                    uiConfig = uiConfig,
-                                    palette = palette,
-                                    onAction = dispatchWithFeedback,
-                                )
+                                    LayoutFamily.QWERTY_26,
+                                    LayoutFamily.CODING_EN,
+                                    -> QwertyAndCodingLayout(
+                                        schema = snapshot.schema,
+                                        shiftState = shiftState,
+                                        editorAction = fieldPolicy.editorAction,
+                                        isUriField = fieldPolicy.isUriField,
+                                        isEmailField = fieldPolicy.isEmailField,
+                                        uiConfig = uiConfig,
+                                        palette = palette,
+                                        onAction = dispatchWithFeedback,
+                                    )
+                                }
                             }
                         }
                     }

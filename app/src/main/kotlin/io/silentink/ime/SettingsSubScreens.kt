@@ -66,6 +66,7 @@ import io.silentink.ime.rime.InputSchema
 import io.silentink.ime.ui.KeyboardDisplayMode
 import io.silentink.ime.ui.KeyboardUiConfig
 import io.silentink.ime.ui.ThemePreset
+import io.silentink.ime.ui.rememberKeyboardPalette
 import io.silentink.ime.updater.DictSyncProgress
 import io.silentink.ime.updater.DownloadProgress
 import io.silentink.ime.updater.ReleaseUpdater
@@ -327,6 +328,13 @@ internal fun AppearanceSubScreen(
     settings: AppSettings,
     onUpdateUi: ((KeyboardUiConfig) -> KeyboardUiConfig) -> Unit,
 ) {
+    // Live WYSIWYG Flagship Keyboard Preview (reacts instantly to theme, height, radius, borders, bevel shadow!)
+    SectionLabel("实时所见即所得预览")
+    LiveKeyboardPreviewCard(
+        uiConfig = settings.ui,
+        incognitoActive = settings.privacy.incognitoMode,
+    )
+
     // Visual horizontal miniature keyboard theme cards
     SectionLabel("配色主题")
     Row(
@@ -402,7 +410,15 @@ internal fun AppearanceSubScreen(
             )
         }
         CleanInsetDivider()
-        CleanSwitchRow("显示按键描边", "关闭为柔和无边框现代质感", settings.ui.showKeyBorders) { v ->
+        CleanSwitchRow("按键实体立体微影", "顶部细微高光 + 底部 1.6dp 实体键帽厚影（推荐开启）", settings.ui.keyElevationShadowEnabled) { v ->
+            onUpdateUi { it.copy(keyElevationShadowEnabled = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("按键弹出放大气泡", "盲打党可关闭，长按选符号依然保留", settings.ui.keyPopupEnabled) { v ->
+            onUpdateUi { it.copy(keyPopupEnabled = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("显示按键描边", "关闭为柔和微拟物无边框现代质感", settings.ui.showKeyBorders) { v ->
             onUpdateUi { it.copy(showKeyBorders = v) }
         }
         CleanInsetDivider()
@@ -440,6 +456,131 @@ internal fun AppearanceSubScreen(
         CleanInsetDivider()
         CleanSwitchRow("按键提示音", null, settings.ui.keyClickSoundEnabled) { v ->
             onUpdateUi { it.copy(keyClickSoundEnabled = v) }
+        }
+    }
+}
+
+@Composable
+private fun LiveKeyboardPreviewCard(
+    uiConfig: KeyboardUiConfig,
+    incognitoActive: Boolean,
+) {
+    val palette = rememberKeyboardPalette(uiConfig.themePreset, incognitoActive)
+    val radius = RoundedCornerShape(uiConfig.keyCornerRadiusDp.coerceIn(2, 14).dp)
+    val rowHeight = ((uiConfig.keyboardHeightDp - 110) / 5).coerceIn(24, 36).dp
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(palette.background)
+            .border(0.8.dp, palette.keyBorder, RoundedCornerShape(18.dp))
+            .padding(horizontal = 6.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        // Preview candidate bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.toolbarBackground)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(palette.keyBackground)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+            ) {
+                Text("静墨输入法", color = palette.accentKeyBackground, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            }
+            Text("顺手", color = palette.keyText, fontSize = 11.sp)
+            Text("丝滑", color = palette.keyText.copy(alpha = 0.8f), fontSize = 11.sp)
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = if (incognitoActive) "无痕·纯离线" else "☁ 云增强",
+                color = palette.incognitoBadgeFg,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+
+        if (uiConfig.showNumberRow) {
+            Row(modifier = Modifier.fillMaxWidth().height(20.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                "1234567890".forEach { d ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(20.dp)
+                            .clip(radius)
+                            .background(palette.actionKeyBackground),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(d.toString(), color = palette.keyText, fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+
+        listOf("qwertyuiop", "asdfghjkl").forEachIndexed { rowIdx, letters ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(rowHeight)
+                    .padding(horizontal = if (rowIdx == 1) 10.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                letters.forEach { ch ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(rowHeight)
+                            .clip(radius)
+                            .background(if (uiConfig.keyElevationShadowEnabled) palette.keyBottomShadow else palette.keyBackground)
+                            .padding(bottom = if (uiConfig.keyElevationShadowEnabled) 1.5.dp else 0.dp)
+                            .clip(radius)
+                            .background(palette.keyBackground)
+                            .then(
+                                if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
+                                else if (uiConfig.keyElevationShadowEnabled) Modifier.border(0.5.dp, palette.keyTopHighlight, radius)
+                                else Modifier,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(ch.toString(), color = palette.keyText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+        }
+
+        // Bottom row preview
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(rowHeight),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(
+                modifier = Modifier.weight(1.2f).height(rowHeight).clip(radius).background(palette.actionKeyBackground),
+                contentAlignment = Alignment.Center,
+            ) { Text("?123", color = palette.keyText, fontSize = 10.sp) }
+            Box(
+                modifier = Modifier
+                    .weight(3.8f)
+                    .height(rowHeight)
+                    .clip(radius)
+                    .background(if (uiConfig.keyElevationShadowEnabled) palette.keyBottomShadow else palette.keyBackground)
+                    .padding(bottom = if (uiConfig.keyElevationShadowEnabled) 1.5.dp else 0.dp)
+                    .clip(radius)
+                    .background(palette.keyBackground),
+                contentAlignment = Alignment.Center,
+            ) { Text("全拼", color = palette.keySubText, fontSize = 10.sp) }
+            Box(
+                modifier = Modifier.weight(1.5f).height(rowHeight).clip(radius).background(palette.accentKeyBackground),
+                contentAlignment = Alignment.Center,
+            ) { Text("完成", color = palette.accentKeyText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
         }
     }
 }

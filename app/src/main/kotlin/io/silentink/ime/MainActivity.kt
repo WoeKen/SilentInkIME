@@ -17,7 +17,17 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -79,11 +89,15 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.silentink.ime.privacy.CloudProvider
 import io.silentink.ime.privacy.DataShredder
 import io.silentink.ime.privacy.PrivacySelfAudit
 import io.silentink.ime.updater.ReleaseUpdater
@@ -296,27 +310,75 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
             }
         },
     ) { padding ->
-        Column(
+        AnimatedContent(
+            targetState = route,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-        ) {
-            when (route) {
-                SettingsRoute.HOME -> HomeHubScreen(
-                    auditReport = auditReport,
-                    settings = settings,
-                    loadedWordCount = loadedWordCount,
-                    updateCheckResult = updateState.checkResult,
-                    isCheckingUpdate = updateState.isChecking,
-                    isDownloadingUpdate = updateState.downloadProgress != null,
-                    downloadFraction = updateState.downloadProgress?.fraction ?: 0f,
-                    onEnableIme = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
-                    onPickIme = { context.getSystemService(InputMethodManager::class.java)?.showInputMethodPicker() },
-                    onNavigate = { route = it },
-                )
+                .padding(padding),
+            transitionSpec = {
+                val goingForward = targetState != SettingsRoute.HOME
+                val enterSlide = slideInHorizontally(tween(210, easing = FastOutSlowInEasing)) {
+                    if (goingForward) it / 5 else -it / 5
+                }
+                val exitSlide = slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) {
+                    if (goingForward) -it / 6 else it / 6
+                }
+                (enterSlide + fadeIn(tween(190))) togetherWith (exitSlide + fadeOut(tween(140)))
+            },
+            label = "settingsRouteTransition",
+        ) { currentRoute ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                when (currentRoute) {
+                    SettingsRoute.HOME -> HomeHubScreen(
+                        auditReport = auditReport,
+                        settings = settings,
+                        loadedWordCount = loadedWordCount,
+                        updateCheckResult = updateState.checkResult,
+                        isCheckingUpdate = updateState.isChecking,
+                        isDownloadingUpdate = updateState.downloadProgress != null,
+                        downloadFraction = updateState.downloadProgress?.fraction ?: 0f,
+                        onEnableIme = { context.startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)) },
+                        onPickIme = { context.getSystemService(InputMethodManager::class.java)?.showInputMethodPicker() },
+                        onQuickToggleCloud = {
+                            val currentlyOn = settings.privacy.cloudCandidateEnabled &&
+                                settings.privacy.cloudProvider != CloudProvider.OFF &&
+                                !settings.privacy.incognitoMode
+                            app.settingsStore.update { s ->
+                                if (currentlyOn) {
+                                    s.copy(privacy = s.privacy.copy(cloudCandidateEnabled = false))
+                                } else {
+                                    s.copy(
+                                        privacy = s.privacy.copy(
+                                            cloudCandidateEnabled = true,
+                                            cloudProvider = if (s.privacy.cloudProvider == CloudProvider.OFF) CloudProvider.AUTO else s.privacy.cloudProvider,
+                                            incognitoMode = false,
+                                            encryptedLearningEnabled = true,
+                                        ),
+                                    )
+                                }
+                            }
+                            auditTick++
+                        },
+                        onQuickToggleIncognito = {
+                            val nextIncog = !settings.privacy.incognitoMode
+                            app.settingsStore.update { s ->
+                                s.copy(
+                                    privacy = s.privacy.copy(
+                                        incognitoMode = nextIncog,
+                                        encryptedLearningEnabled = if (!nextIncog) true else s.privacy.encryptedLearningEnabled,
+                                    ),
+                                )
+                            }
+                            auditTick++
+                        },
+                        onNavigate = { route = it },
+                    )
 
                 SettingsRoute.PRIVACY_AUDIT -> PrivacyAuditSubScreen(
                     auditReport = auditReport,
@@ -453,6 +515,7 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
             }
             Spacer(modifier = Modifier.height(12.dp))
         }
+        }
     }
 }
 
@@ -467,25 +530,53 @@ private fun HomeHubScreen(
     downloadFraction: Float,
     onEnableIme: () -> Unit,
     onPickIme: () -> Unit,
+    onQuickToggleCloud: () -> Unit,
+    onQuickToggleIncognito: () -> Unit,
     onNavigate: (SettingsRoute) -> Unit,
 ) {
     var testInputText by remember { mutableStateOf("") }
     val currentCleanVersion = remember { ReleaseUpdater.cleanVersion(BuildConfig.VERSION_NAME) }
     val availableUpdate = (updateCheckResult as? UpdateCheckResult.Available)?.info
 
-    // Clean airy header
-    Column(modifier = Modifier.padding(top = 10.dp)) {
-        Text(
-            text = "静墨输入法",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = "SilentInk v$currentCleanVersion · 离线大模型 · 隐私围栏 · 零日志",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+    // Flagship Brand Header with new sculpted SilentInk keycap-nib emblem
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(50.dp)
+                .clip(RoundedCornerShape(15.dp))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFF13222E), Color(0xFF070D13)),
+                    ),
+                )
+                .border(0.8.dp, Color(0x444ADEB8), RoundedCornerShape(15.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                contentDescription = "静墨输入法 Logo",
+                modifier = Modifier.size(58.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column {
+            Text(
+                text = "静墨输入法",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = "SilentInk v$currentCleanVersion · 离线大模型 · 隐私围栏 · 零日志",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 
     // Sleek Hero Privacy Status Card (tap to drill into full audit)
@@ -579,6 +670,55 @@ private fun HomeHubScreen(
                     imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                )
+            }
+        }
+    }
+
+    // Quick 1-tap mode status pills (everyday Cloud Boost vs strict Incognito)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        val cloudOn = auditReport.cloudCandidateEnabled
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = if (cloudOn) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onQuickToggleCloud),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = if (cloudOn) "☁ 日常云增强 · 开" else "☁ 日常云增强 · 关",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (cloudOn) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        val incogOn = settings.privacy.incognitoMode
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = if (incogOn) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onQuickToggleIncognito),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = if (incogOn) "全局无痕 · 开" else "本地学习 · 开",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (incogOn) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }

@@ -1,6 +1,8 @@
 package io.silentink.ime.ui
 
 import android.content.res.Configuration
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,6 +48,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -536,23 +539,30 @@ fun QwertyAndCodingLayout(
                 }
 
                 var cursorAccum by remember { mutableFloatStateOf(0f) }
+                var isSlidingCursor by remember { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
                         .weight(3.55f)
                         .fillMaxSize()
-                        .then(
-                            if (!uiConfig.showKeyBorders) Modifier.shadow(0.6.dp, radius)
-                            else Modifier,
-                        )
                         .clip(radius)
-                        .background(palette.keyBackground)
+                        .background(
+                            if (uiConfig.keyElevationShadowEnabled && !isSlidingCursor) palette.keyBottomShadow
+                            else palette.keyBackground,
+                        )
+                        .padding(bottom = if (uiConfig.keyElevationShadowEnabled && !isSlidingCursor) 1.6.dp else 0.dp)
+                        .clip(radius)
+                        .background(if (isSlidingCursor) palette.accentKeyBackground.copy(alpha = 0.22f) else palette.keyBackground)
                         .then(
                             if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
+                            else if (uiConfig.keyElevationShadowEnabled) Modifier.border(0.5.dp, palette.keyTopHighlight, radius)
                             else Modifier,
                         )
                         .pointerInput(cursorSlideStepPx) {
                             detectHorizontalDragGestures(
-                                onDragStart = { cursorAccum = 0f },
+                                onDragStart = {
+                                    cursorAccum = 0f
+                                    isSlidingCursor = true
+                                },
                                 onHorizontalDrag = { _, dragAmount ->
                                     cursorAccum += dragAmount
                                     if (cursorAccum >= cursorSlideStepPx) {
@@ -563,17 +573,24 @@ fun QwertyAndCodingLayout(
                                         cursorAccum += cursorSlideStepPx
                                     }
                                 },
-                                onDragEnd = { cursorAccum = 0f },
+                                onDragEnd = {
+                                    cursorAccum = 0f
+                                    isSlidingCursor = false
+                                },
+                                onDragCancel = {
+                                    cursorAccum = 0f
+                                    isSlidingCursor = false
+                                },
                             )
                         }
                         .clickable { onAction(KeyboardAction.Space) },
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = schema.shortBadge,
-                        color = palette.keySubText.copy(alpha = 0.8f),
+                        text = if (isSlidingCursor) "← 移动光标 →" else schema.shortBadge,
+                        color = if (isSlidingCursor) palette.accentKeyBackground else palette.keySubText.copy(alpha = 0.82f),
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = if (isSlidingCursor) FontWeight.SemiBold else FontWeight.Medium,
                     )
                 }
 
@@ -736,7 +753,9 @@ private fun LetterKeyCell(
                     var altIdx = 0
                     var canceledByGlide = false
 
-                    publishOverlay(displayChar.toString(), showAlts = false, altIdx = 0)
+                    if (uiConfig.keyPopupEnabled) {
+                        publishOverlay(displayChar.toString(), showAlts = false, altIdx = 0)
+                    }
 
                     val longPressJob = scope.launch {
                         delay(380L)
@@ -767,7 +786,9 @@ private fun LetterKeyCell(
                             if (!isFlick) {
                                 isFlick = true
                                 longPressJob.cancel()
-                                publishOverlay(spec.flickSymbol, showAlts = false, altIdx = 0)
+                                if (uiConfig.keyPopupEnabled) {
+                                    publishOverlay(spec.flickSymbol, showAlts = false, altIdx = 0)
+                                }
                             }
                         } else if (abs(dx) > cancelHoldDxPx) {
                             longPressJob.cancel()
@@ -798,17 +819,30 @@ private fun LetterKeyCell(
             }
             .padding(horizontal = gapH / 2, vertical = gapV / 2),
     ) {
+        val activePress = isPressed && !isGliding
+        val pressScale by animateFloatAsState(
+            targetValue = if (activePress) 0.93f else 1f,
+            animationSpec = spring(dampingRatio = 0.65f, stiffness = 1800f),
+            label = "keyScale",
+        )
+        val showBevel = uiConfig.keyElevationShadowEnabled && !activePress
+
+        // Sculpted tactile keycap: 1.6dp lower bevel shadow + crisp top rim highlight + 120Hz GPU spring recoil
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(
-                    if (!uiConfig.showKeyBorders && !isPressed) Modifier.shadow(0.6.dp, radius)
-                    else Modifier,
-                )
+                .graphicsLayer {
+                    scaleX = pressScale
+                    scaleY = pressScale
+                }
                 .clip(radius)
-                .background(if (isPressed && !isGliding) palette.accentKeyBackground.copy(alpha = 0.30f) else palette.keyBackground)
+                .background(if (showBevel) palette.keyBottomShadow else palette.keyPressedBackground)
+                .padding(bottom = if (showBevel) 1.6.dp else 0.dp)
+                .clip(radius)
+                .background(if (activePress) palette.keyPressedBackground else palette.keyBackground)
                 .then(
                     if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
+                    else if (uiConfig.keyElevationShadowEnabled) Modifier.border(0.5.dp, palette.keyTopHighlight, radius)
                     else Modifier,
                 ),
         ) {

@@ -137,9 +137,13 @@ fun T9NineKeyLayout(
                                 .weight(1f)
                                 .fillMaxSize()
                                 .clip(radius)
+                                .background(if (uiConfig.keyElevationShadowEnabled) palette.keyBottomShadow else palette.keyBackground)
+                                .padding(bottom = if (uiConfig.keyElevationShadowEnabled) 1.6.dp else 0.dp)
+                                .clip(radius)
                                 .background(palette.keyBackground)
                                 .then(
                                     if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
+                                    else if (uiConfig.keyElevationShadowEnabled) Modifier.border(0.5.dp, palette.keyTopHighlight, radius)
                                     else Modifier,
                                 )
                                 .clickable {
