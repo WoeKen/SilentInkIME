@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +36,7 @@ sealed interface VoiceUiState {
     data object Idle : VoiceUiState
     data class Listening(
         val rmsLevel: Float,
+        val waveformBars: List<Float> = emptyList(),
         val isModelReady: Boolean = true,
         val partialText: String = "",
         val engineBadge: String = "离线 SenseVoice",
@@ -78,9 +80,13 @@ class OfflineVoiceEngine(private val context: Context) {
     private val isDecoding = AtomicBoolean(false)
 
     private var recordJob: Job? = null
+    private var systemWatchdogJob: Job? = null
+    @Volatile
+    private var activeAudioRecord: AudioRecord? = null
     @Volatile
     private var stopRequested: Boolean = false
     private val pcmChunks = ArrayList<ShortArray>()
+    private val waveformHistory = FloatArray(WAVEFORM_BAR_COUNT)
 
     // Active runtime voice policy for the current listening session
     @Volatile
@@ -207,7 +213,9 @@ class OfflineVoiceEngine(private val context: Context) {
     ) {
         mainScope.launch {
             destroySystemRecognizerOnMain()
+            systemWatchdogJob?.cancel()
             latestSystemPartial = ""
+            resetWaveformHistory()
             val sr = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
             if (sr == null) {
                 systemSpeechUnavailable = true
@@ -216,21 +224,46 @@ class OfflineVoiceEngine(private val context: Context) {
             }
             systemRecognizer = sr
             activeUsingSystemStreaming = true
+            var systemReadyOrActive = false
             _state.value = VoiceUiState.Listening(
                 rmsLevel = 0f,
+                waveformBars = List(WAVEFORM_BAR_COUNT) { 0f },
                 isModelReady = true,
                 partialText = "",
                 engineBadge = "☁ 系统实时语音",
             )
 
+            // Fast startup watchdog: on devices where Google/OEM SpeechRecognizer hangs silently,
+            // fall back immediately to PCM recording instead of stalling 3-5 seconds!
+            systemWatchdogJob = scope.launch {
+                delay(SYSTEM_READY_TIMEOUT_MS)
+                if (activeUsingSystemStreaming && !systemReadyOrActive) {
+                    activeUsingSystemStreaming = false
+                    systemSpeechUnavailable = true
+                    mainScope.launch { destroySystemRecognizerOnMain() }
+                    onFallbackToPcm()
+                }
+            }
+
             sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(params: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
+                override fun onReadyForSpeech(params: Bundle?) {
+                    systemReadyOrActive = true
+                    systemWatchdogJob?.cancel()
+                }
+                override fun onBeginningOfSpeech() {
+                    systemReadyOrActive = true
+                    systemWatchdogJob?.cancel()
+                }
                 override fun onRmsChanged(rmsdB: Float) {
                     if (!activeUsingSystemStreaming) return
                     val norm = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                    if (norm > 0.02f) {
+                        systemReadyOrActive = true
+                        systemWatchdogJob?.cancel()
+                    }
                     _state.value = VoiceUiState.Listening(
                         rmsLevel = norm,
+                        waveformBars = pushWaveformSample(norm),
                         isModelReady = true,
                         partialText = latestSystemPartial,
                         engineBadge = "☁ 系统实时语音",
@@ -239,6 +272,7 @@ class OfflineVoiceEngine(private val context: Context) {
 
                 override fun onBufferReceived(buffer: ByteArray?) {}
                 override fun onEndOfSpeech() {
+                    systemWatchdogJob?.cancel()
                     if (activeUsingSystemStreaming) {
                         _state.value = VoiceUiState.Decoding("☁ 正在输出最终结果…")
                     }
@@ -251,9 +285,12 @@ class OfflineVoiceEngine(private val context: Context) {
                         ?.trim()
                         .orEmpty()
                     if (partial.isNotEmpty() && activeUsingSystemStreaming) {
+                        systemReadyOrActive = true
+                        systemWatchdogJob?.cancel()
                         latestSystemPartial = partial
                         _state.value = VoiceUiState.Listening(
                             rmsLevel = 0.45f,
+                            waveformBars = pushWaveformSample(0.45f),
                             isModelReady = true,
                             partialText = partial,
                             engineBadge = "☁ 系统实时语音",
@@ -262,6 +299,7 @@ class OfflineVoiceEngine(private val context: Context) {
                 }
 
                 override fun onResults(results: Bundle?) {
+                    systemWatchdogJob?.cancel()
                     val finalText = results
                         ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         ?.firstOrNull()
@@ -281,6 +319,7 @@ class OfflineVoiceEngine(private val context: Context) {
                 }
 
                 override fun onError(error: Int) {
+                    systemWatchdogJob?.cancel()
                     val partialBackup = cleanSenseVoiceOutput(latestSystemPartial)
                     activeUsingSystemStreaming = false
                     latestSystemPartial = ""
@@ -316,8 +355,12 @@ class OfflineVoiceEngine(private val context: Context) {
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 650L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 550L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 500L)
             }
             runCatching { sr.startListening(intent) }.onFailure {
+                systemWatchdogJob?.cancel()
                 activeUsingSystemStreaming = false
                 systemSpeechUnavailable = true
                 destroySystemRecognizerOnMain()
@@ -337,6 +380,7 @@ class OfflineVoiceEngine(private val context: Context) {
             preloadModelAsync()
         }
         clearPcmBuffers()
+        resetWaveformHistory()
         stopRequested = false
 
         val badge = if (useCloudApi) {
@@ -346,6 +390,7 @@ class OfflineVoiceEngine(private val context: Context) {
         }
         _state.value = VoiceUiState.Listening(
             rmsLevel = 0f,
+            waveformBars = List(WAVEFORM_BAR_COUNT) { 0f },
             isModelReady = useCloudApi || recognizerInstance != null,
             partialText = "",
             engineBadge = badge,
@@ -356,7 +401,7 @@ class OfflineVoiceEngine(private val context: Context) {
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(2560)
+            ).coerceAtLeast(1920)
 
             // Use AudioSource.MIC (hardware AGC enabled on Android) for clear dorm-room voice pickup
             val recorder = runCatching {
@@ -375,13 +420,14 @@ class OfflineVoiceEngine(private val context: Context) {
                 return@launch
             }
 
+            activeAudioRecord = recorder
             try {
                 recorder.startRecording()
-                val readBuf = ShortArray(CHUNK_SAMPLES) // 40 ms chunks
+                val readBuf = ShortArray(CHUNK_SAMPLES) // 30 ms chunks (33 Hz smooth voiceprint)
                 var totalSamples = 0
                 var frameIdx = 0
                 var ambientNoiseAccum = 0f
-                var ambientFloor = 0.025f
+                var ambientFloor = 0.022f
                 var speechFrames = 0
                 var silenceAfterSpeechMs = 0
                 var autoStopTriggered = false
@@ -395,27 +441,28 @@ class OfflineVoiceEngine(private val context: Context) {
                         val rms = computeNormalizedRms(copy)
                         frameIdx++
 
-                        // Calibrate ambient noise floor over the first 200 ms (5 frames)
-                        if (frameIdx <= 5) {
-                            ambientNoiseAccum += rms
-                            ambientFloor = (ambientNoiseAccum / frameIdx).coerceIn(0.015f, 0.14f)
+                        // Fast 90 ms (3-frame) ambient noise calibration capped so instant speech isn't treated as noise
+                        if (frameIdx <= 3) {
+                            ambientNoiseAccum += rms.coerceAtMost(0.08f)
+                            ambientFloor = (ambientNoiseAccum / frameIdx).coerceIn(0.015f, 0.07f)
                         }
 
                         _state.value = VoiceUiState.Listening(
                             rmsLevel = rms,
+                            waveformBars = pushWaveformSample(rms),
                             isModelReady = useCloudApi || recognizerInstance != null,
                             partialText = "",
                             engineBadge = badge,
                         )
 
-                        // Adaptive noise-floor-aware Auto-VAD
-                        if (onAutoStop != null && frameIdx > 5) {
-                            val speechThresh = max(0.055f, ambientFloor * 2.2f)
-                            val silenceThresh = max(0.035f, ambientFloor * 1.45f)
+                        // Adaptive noise-floor-aware fast Auto-VAD
+                        if (onAutoStop != null && frameIdx > 3) {
+                            val speechThresh = max(0.052f, ambientFloor * 2.1f)
+                            val silenceThresh = max(0.032f, ambientFloor * 1.4f)
                             if (rms >= speechThresh) {
                                 speechFrames++
                                 silenceAfterSpeechMs = 0
-                            } else if (speechFrames >= 4 && rms < silenceThresh) {
+                            } else if (speechFrames >= 3 && rms < silenceThresh) {
                                 silenceAfterSpeechMs += CHUNK_MS
                                 if (silenceAfterSpeechMs >= VAD_AUTO_STOP_SILENCE_MS) {
                                     autoStopTriggered = true
@@ -423,6 +470,8 @@ class OfflineVoiceEngine(private val context: Context) {
                                 }
                             }
                         }
+                    } else if (read < 0) {
+                        break
                     }
                 }
                 DataShredder.wipeShorts(readBuf)
@@ -430,6 +479,7 @@ class OfflineVoiceEngine(private val context: Context) {
                     onAutoStop?.invoke()
                 }
             } finally {
+                if (activeAudioRecord === recorder) activeAudioRecord = null
                 runCatching { recorder.stop() }
                 recorder.release()
             }
@@ -450,6 +500,7 @@ class OfflineVoiceEngine(private val context: Context) {
         }
         try {
             stopRequested = true
+            runCatching { activeAudioRecord?.stop() }
             recordJob?.cancel()
             recordJob?.join()
             recordJob = null
@@ -528,15 +579,36 @@ class OfflineVoiceEngine(private val context: Context) {
 
     fun cancelAndShred() {
         stopRequested = true
+        systemWatchdogJob?.cancel()
+        systemWatchdogJob = null
+        runCatching { activeAudioRecord?.stop() }
         recordJob?.cancel()
         recordJob = null
         clearPcmBuffers()
+        resetWaveformHistory()
         if (activeUsingSystemStreaming) {
             activeUsingSystemStreaming = false
             latestSystemPartial = ""
             mainScope.launch { destroySystemRecognizerOnMain() }
         }
         _state.value = VoiceUiState.Idle
+    }
+
+    private fun pushWaveformSample(rms: Float): List<Float> {
+        val boosted = sqrt(rms.coerceIn(0f, 1f).toDouble()).toFloat().coerceIn(0f, 1f)
+        synchronized(waveformHistory) {
+            for (i in waveformHistory.lastIndex downTo 1) {
+                waveformHistory[i] = waveformHistory[i - 1]
+            }
+            waveformHistory[0] = boosted
+            return waveformHistory.toList()
+        }
+    }
+
+    private fun resetWaveformHistory() {
+        synchronized(waveformHistory) {
+            waveformHistory.fill(0f)
+        }
     }
 
     private fun destroySystemRecognizerOnMain() {
@@ -635,13 +707,15 @@ class OfflineVoiceEngine(private val context: Context) {
 
     companion object {
         private const val SAMPLE_RATE = 16_000
-        private const val CHUNK_SAMPLES = 640 // 40 ms
-        private const val CHUNK_MS = 40
+        private const val CHUNK_SAMPLES = 480 // 30 ms (33 Hz voiceprint + snappy stop)
+        private const val CHUNK_MS = 30
+        private const val WAVEFORM_BAR_COUNT = 12
+        private const val SYSTEM_READY_TIMEOUT_MS = 1_200L
         private const val MAX_SAMPLES = SAMPLE_RATE * 60
         private const val VOICE_ASSET_DIR = "models/voice"
-        private const val VAD_AUTO_STOP_SILENCE_MS = 1_100
+        private const val VAD_AUTO_STOP_SILENCE_MS = 680
         private const val SILENCE_TRIM_THRESHOLD = 0.012f
-        private const val SILENCE_TRIM_PAD_SAMPLES = SAMPLE_RATE / 6 // 166 ms safety padding
+        private const val SILENCE_TRIM_PAD_SAMPLES = SAMPLE_RATE / 10 // 100 ms tight padding
 
         private val SENSEVOICE_TAG_REGEX = Regex("<\\|[^|>]+\\|>")
         private val CJK_INTER_SPACE_REGEX = Regex("([\\u4E00-\\u9FFF，。？！、；：])\\s+([\\u4E00-\\u9FFF，。？！、；：])")

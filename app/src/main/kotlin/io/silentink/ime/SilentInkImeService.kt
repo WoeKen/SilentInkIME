@@ -767,7 +767,13 @@ class SilentInkImeService :
                         // Properly delete highlighted selection in Chrome, WebViews, WeChat, and editors
                         curIc.commitText("", 1)
                     } else {
-                        curIc?.deleteSurroundingText(1, 0)
+                        val before = curIc?.getTextBeforeCursor(32, 0)
+                        val delLen = if (!before.isNullOrEmpty()) {
+                            io.silentink.ime.privacy.TextDeletionHelper.trailingGraphemeLength(before)
+                        } else {
+                            1
+                        }
+                        curIc?.deleteSurroundingText(delLen, 0)
                     }
                     refreshMathSuggestion()
                 }
@@ -1263,7 +1269,15 @@ class SilentInkImeService :
             EditCommand.CUT -> ic.performContextMenuAction(android.R.id.cut)
             EditCommand.COPY -> ic.performContextMenuAction(android.R.id.copy)
             EditCommand.PASTE -> ic.performContextMenuAction(android.R.id.paste)
-            EditCommand.DELETE_FORWARD -> ic.deleteSurroundingText(0, 1)
+            EditCommand.DELETE_FORWARD -> {
+                val after = ic.getTextAfterCursor(32, 0)
+                val delLen = if (!after.isNullOrEmpty()) {
+                    io.silentink.ime.privacy.TextDeletionHelper.leadingGraphemeLength(after)
+                } else {
+                    1
+                }
+                ic.deleteSurroundingText(0, delLen)
+            }
             EditCommand.TOGGLE_SELECT -> selectingMode.value = !selectingMode.value
         }
     }

@@ -2,6 +2,15 @@ package io.silentink.ime.ui
 
 import android.content.res.Configuration
 import android.os.SystemClock
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,7 +59,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -68,6 +80,8 @@ import io.silentink.ime.handwriting.InkStroke
 import io.silentink.ime.privacy.ClipboardEntry
 import io.silentink.ime.rime.InputSchema
 import io.silentink.ime.voice.VoiceUiState
+import kotlin.math.PI
+import kotlin.math.sin
 
 @Composable
 private fun adaptivePanelHeight(): androidx.compose.ui.unit.Dp {
@@ -545,29 +559,97 @@ fun OfflineVoicePanel(
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
+    val listeningState = voiceState as? VoiceUiState.Listening
+    val isListening = listeningState != null
+    val isDecoding = voiceState is VoiceUiState.Decoding
+    val isError = voiceState is VoiceUiState.Error
+    val targetRms = listeningState?.rmsLevel ?: 0f
+    val waveformBars = listeningState?.waveformBars.orEmpty()
+
+    val smoothRms by animateFloatAsState(
+        targetValue = targetRms,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = 420f,
+        ),
+        label = "voice_rms",
+    )
+
+    val infiniteTransition = rememberInfiniteTransition(label = "voiceprint_anim")
+    val wavePhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isDecoding) 950 else 1500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "voiceprint_phase",
+    )
+    val haloPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "voiceprint_halo",
+    )
+
+    val engineBadge = when (voiceState) {
+        is VoiceUiState.Listening -> voiceState.engineBadge
+        is VoiceUiState.Decoding -> voiceState.engineBadge
+        else -> "智能语音识别"
+    }
+    val barCountPerSide = 10
+    val primaryWaveColor = when {
+        isListening -> palette.dangerAccent
+        isDecoding -> palette.accentKeyBackground
+        isError -> palette.dangerAccent.copy(alpha = 0.35f)
+        else -> palette.accentKeyBackground.copy(alpha = 0.48f)
+    }
+    val secondaryWaveColor = when {
+        isListening -> palette.accentKeyBackground
+        isDecoding -> palette.incognitoBadgeFg
+        else -> palette.keySubText.copy(alpha = 0.35f)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(adaptivePanelHeight())
-            .padding(12.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
-        val listeningState = voiceState as? VoiceUiState.Listening
-        val isListening = listeningState != null
-        val rms = listeningState?.rmsLevel ?: 0f
-        val engineBadge = when (voiceState) {
-            is VoiceUiState.Listening -> voiceState.engineBadge
-            is VoiceUiState.Decoding -> voiceState.engineBadge
-            else -> "智能语音识别"
+        // Status pill header
+        Row(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(palette.actionKeyBackground.copy(alpha = 0.85f))
+                .padding(horizontal = 10.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when {
+                            isListening -> palette.dangerAccent
+                            isDecoding -> palette.accentKeyBackground
+                            isError -> palette.dangerAccent
+                            else -> palette.incognitoBadgeFg.copy(alpha = 0.7f)
+                        },
+                    ),
+            )
+            Text(
+                text = "$engineBadge · 音频零落盘",
+                color = palette.incognitoBadgeFg,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+            )
         }
-
-        Text(
-            text = "$engineBadge · 音频零落盘",
-            color = palette.incognitoBadgeFg,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Medium,
-        )
 
         // Real-time streaming partial transcript preview (word-by-word as you speak!)
         val partial = listeningState?.partialText.orEmpty()
@@ -575,42 +657,149 @@ fun OfflineVoicePanel(
             Text(
                 text = partial,
                 color = palette.keyText,
-                fontSize = 15.sp,
+                fontSize = 14.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
 
+        // Centerpiece: Symmetric 60fps Dynamic Voiceprint Waveform + Interactive Mic Core
         Box(
             modifier = Modifier
-                .size((72 + rms * 22).dp)
-                .clip(CircleShape)
-                .background(
-                    if (isListening) palette.dangerAccent
-                    else palette.accentKeyBackground,
-                )
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(16.dp))
                 .clickable {
                     if (isListening) {
                         onAction(KeyboardAction.VoiceStopAndRecognize)
-                    } else {
+                    } else if (!isDecoding) {
                         onAction(KeyboardAction.VoiceStart)
                     }
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
-                contentDescription = "语音输入",
-                tint = palette.accentKeyText,
-                modifier = Modifier.size(32.dp),
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val centerX = size.width / 2f
+                val centerY = size.height / 2f
+                val coreRadius = 31.dp.toPx()
+
+                // Expanding acoustic ripple halo while listening or decoding
+                if (isListening || isDecoding) {
+                    val pulse1 = haloPhase
+                    val pulse2 = (haloPhase + 0.5f) % 1f
+                    val energyBoost = if (isListening) smoothRms * 22.dp.toPx() else 8.dp.toPx()
+                    for (p in floatArrayOf(pulse1, pulse2)) {
+                        val r = coreRadius + 4.dp.toPx() + p * (22.dp.toPx() + energyBoost)
+                        val alpha = ((1f - p) * (if (isListening) 0.28f + smoothRms * 0.24f else 0.24f))
+                            .coerceIn(0f, 0.55f)
+                        drawCircle(
+                            color = primaryWaveColor.copy(alpha = alpha),
+                            radius = r,
+                            center = Offset(centerX, centerY),
+                            style = Stroke(width = 2.dp.toPx()),
+                        )
+                    }
+                }
+
+                // Symmetric multi-bar dynamic voiceprint radiating left & right from the mic core
+                val innerGap = coreRadius + 16.dp.toPx()
+                val availablePerSide = (centerX - innerGap - 8.dp.toPx()).coerceAtLeast(36.dp.toPx())
+                val stepX = availablePerSide / barCountPerSide
+                val barWidth = (stepX * 0.44f).coerceIn(3.dp.toPx(), 5.5.dp.toPx())
+                val maxBarHeight = (size.height * 0.78f).coerceIn(28.dp.toPx(), 72.dp.toPx())
+                val minBarHeight = 6.dp.toPx()
+                val twoPi = (2.0 * PI).toFloat()
+
+                for (i in 0 until barCountPerSide) {
+                    val t = i.toFloat() / (barCountPerSide - 1).coerceAtLeast(1)
+                    val taper = 1f - t * 0.48f
+                    val harmonic = (sin(wavePhase * twoPi - i * 0.62f) * 0.5f + 0.5f)
+
+                    val normalizedAmp = when {
+                        isListening -> {
+                            val historySample = waveformBars.getOrElse(i) { smoothRms * taper }
+                            val boosted = (historySample * 0.78f + smoothRms * 0.22f)
+                            val organicIdle = 0.14f + 0.14f * harmonic
+                            ((boosted * 0.88f + organicIdle * 0.35f) * taper).coerceIn(0.12f, 1f)
+                        }
+                        isDecoding -> {
+                            val sweep = (sin(wavePhase * twoPi - i * 0.72f) * 0.5f + 0.5f)
+                            ((0.18f + sweep * 0.66f) * taper).coerceIn(0.15f, 0.86f)
+                        }
+                        isError -> 0.12f
+                        else -> {
+                            // Calm idle breathing equalizer
+                            val breath = (sin(wavePhase * twoPi - i * 0.45f) * 0.5f + 0.5f)
+                            ((0.14f + breath * 0.22f) * taper).coerceIn(0.12f, 0.38f)
+                        }
+                    }
+
+                    val barH = (minBarHeight + (maxBarHeight - minBarHeight) * normalizedAmp)
+                    val barAlpha = (0.95f - t * 0.40f).coerceIn(0.35f, 1f)
+                    val brush = Brush.verticalGradient(
+                        colors = listOf(
+                            primaryWaveColor.copy(alpha = barAlpha),
+                            secondaryWaveColor.copy(alpha = barAlpha * 0.9f),
+                            primaryWaveColor.copy(alpha = barAlpha),
+                        ),
+                        startY = centerY - barH / 2f,
+                        endY = centerY + barH / 2f,
+                    )
+                    val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
+
+                    // Right side bar (radiating outward from center)
+                    val rightX = centerX + innerGap + i * stepX
+                    drawRoundRect(
+                        brush = brush,
+                        topLeft = Offset(rightX, centerY - barH / 2f),
+                        size = Size(barWidth, barH),
+                        cornerRadius = corner,
+                    )
+
+                    // Left side mirrored bar
+                    val leftX = centerX - innerGap - i * stepX - barWidth
+                    drawRoundRect(
+                        brush = brush,
+                        topLeft = Offset(leftX, centerY - barH / 2f),
+                        size = Size(barWidth, barH),
+                        cornerRadius = corner,
+                    )
+                }
+            }
+
+            // Soft dynamic inner glow behind mic button
+            Box(
+                modifier = Modifier
+                    .size((66 + smoothRms * 14).dp)
+                    .clip(CircleShape)
+                    .background(primaryWaveColor.copy(alpha = if (isListening) 0.24f else 0.14f)),
             )
+
+            // Interactive Mic / Stop core button
+            Box(
+                modifier = Modifier
+                    .size(62.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isListening) palette.dangerAccent
+                        else palette.accentKeyBackground,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                    contentDescription = "语音输入",
+                    tint = palette.accentKeyText,
+                    modifier = Modifier.size(28.dp),
+                )
+            }
         }
 
         val statusText = when (voiceState) {
-            is VoiceUiState.Idle -> "点击麦克风立即说话，说完停顿自动上屏"
+            is VoiceUiState.Idle -> "点击声纹或麦克风立即说话，说完停顿自动上屏"
             is VoiceUiState.Listening -> if (voiceState.isModelReady) {
-                "正在收音…说完自动识别上屏，或点击立即结束"
+                "正在收音…说完停顿自动上屏，点击立即结束"
             } else {
                 "正在收音（首次预热离线模型中，可继续说话）…"
             }
@@ -621,6 +810,8 @@ fun OfflineVoicePanel(
             text = statusText,
             color = if (voiceState is VoiceUiState.Error) palette.dangerAccent else palette.keySubText,
             fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

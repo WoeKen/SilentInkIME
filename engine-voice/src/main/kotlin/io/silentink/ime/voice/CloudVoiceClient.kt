@@ -25,8 +25,8 @@ import javax.net.ssl.HttpsURLConnection
  */
 object CloudVoiceClient {
 
-    private const val CONNECT_TIMEOUT_MS = 5_000
-    private const val READ_TIMEOUT_MS = 18_000
+    private const val CONNECT_TIMEOUT_MS = 4_000
+    private const val READ_TIMEOUT_MS = 12_000
     private const val MAX_RESPONSE_CHARS = 16_384
 
     suspend fun transcribe(
