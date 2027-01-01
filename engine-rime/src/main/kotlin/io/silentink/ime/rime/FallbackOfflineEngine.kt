@@ -297,13 +297,24 @@ class FallbackOfflineEngine {
         if (buffer.length <= 2 || schema != InputSchema.PINYIN_26) return buffer
         val lower = buffer.lowercase()
         val snap = index
+        if (lower.contains('\'')) {
+            val trailingSep = lower.endsWith('\'')
+            val chunks = lower.split('\'').filter { it.isNotEmpty() }
+            val formatted = chunks.joinToString("'") { formatSingleChunkPreedit(snap, it) }
+            return if (trailingSep) "$formatted'" else formatted
+        }
+        return formatSingleChunkPreedit(snap, lower)
+    }
+
+    private fun formatSingleChunkPreedit(snap: DictIndexSnapshot, chunk: String): String {
+        if (chunk.length <= 2) return chunk
         val parts = ArrayList<String>()
         var i = 0
-        while (i < lower.length) {
+        while (i < chunk.length) {
             var matched: String? = null
-            val maxLen = minOf(6, lower.length - i)
+            val maxLen = minOf(6, chunk.length - i)
             for (len in maxLen downTo 1) {
-                val sub = lower.substring(i, i + len)
+                val sub = chunk.substring(i, i + len)
                 if (sub in snap.validSyllables) {
                     matched = sub
                     break
@@ -313,7 +324,7 @@ class FallbackOfflineEngine {
                 parts.add(matched)
                 i += matched.length
             } else {
-                parts.add(lower.substring(i))
+                parts.add(chunk.substring(i))
                 break
             }
         }
@@ -409,7 +420,13 @@ class FallbackOfflineEngine {
             }
 
             InputSchema.SHUANGPIN_FLYPY, InputSchema.SHUANGPIN_MSPY, InputSchema.SHUANGPIN_ZRM -> {
-                val expanded = expandShuangpin(lower, schema)
+                val expanded = if (lower.contains('\'')) {
+                    val trailing = lower.endsWith('\'')
+                    val joined = lower.split('\'').filter { it.isNotEmpty() }.joinToString("'") { expandShuangpin(it, schema) }
+                    if (trailing) "$joined'" else joined
+                } else {
+                    expandShuangpin(lower, schema)
+                }
                 lookupFullPinyin(
                     snap = snap,
                     query = expanded,
@@ -487,6 +504,19 @@ class FallbackOfflineEngine {
             if (seenTexts.add(text)) {
                 out.add(CandidateItem(text, comment, CandidateSource.FALLBACK_OFFLINE, consumedLength = consumedLen))
             }
+        }
+
+        if (query.contains('\'')) {
+            lookupExplicitSegmentedPinyin(
+                snap = snap,
+                query = query,
+                rawBufferLen = rawBufferLen,
+                out = out,
+                allowPartialPrefix = allowPartialPrefix,
+                prevContext = prevContext,
+                applyLearnedBoost = applyLearnedBoost,
+            )
+            return
         }
 
         if (query.length == 1) {
@@ -1142,22 +1172,130 @@ class FallbackOfflineEngine {
         return variants.toList()
     }
 
+    /**
+     * Decodes pinyin queries containing explicit user-inserted syllable separators ('), e.g.:
+     * "xi'an" -> "西安", "ji'e" -> "饥饿", "fa'an" -> "法案", "chang'e" -> "嫦娥", "pi'ao" -> "皮袄".
+     * Enforces hard syllable boundaries so single syllables NEVER merge across "'".
+     */
+    private fun lookupExplicitSegmentedPinyin(
+        snap: DictIndexSnapshot,
+        query: String,
+        rawBufferLen: Int,
+        out: LinkedHashSet<CandidateItem>,
+        allowPartialPrefix: Boolean,
+        prevContext: String,
+        applyLearnedBoost: Boolean,
+    ) {
+        val segments = query.split('\'').filter { it.isNotEmpty() }
+        if (segments.isEmpty()) return
+        if (segments.size == 1) {
+            // Trailing separator (e.g. "xi'" right after user tapped 分词): decode the prefix smoothly
+            lookupFullPinyin(
+                snap = snap,
+                query = segments[0],
+                rawBufferLen = rawBufferLen,
+                out = out,
+                allowPartialPrefix = allowPartialPrefix,
+                prevContext = prevContext,
+                applyLearnedBoost = applyLearnedBoost,
+            )
+            return
+        }
+
+        val seenTexts = HashSet<String>(out.map { it.text })
+        fun addUnique(text: String, consumedLen: Int) {
+            if (seenTexts.add(text)) {
+                out.add(CandidateItem(text, "", CandidateSource.FALLBACK_OFFLINE, consumedLength = consumedLen))
+            }
+        }
+
+        val joined = segments.joinToString("")
+        val minChars = segments.size
+
+        // 1. Direct dictionary entries with >= segments.size chars (eliminates 1-char "先/现" for "xi'an" -> "西安"!)
+        snap.pinyinIndex[joined]
+            ?.asSequence()
+            ?.filter { it.text.length >= minChars }
+            ?.take(12)
+            ?.forEach { addUnique(it.text, rawBufferLen) }
+
+        // 2. Decode each explicit segment independently (hard boundary at "'") and compose with Bigram scoring
+        val perSegOptions = segments.map { seg ->
+            val segList = ArrayList<Pair<String, Double>>(6)
+            snap.pinyinIndex[seg]?.take(5)?.forEach { w ->
+                segList.add(w.text to kotlin.math.ln(w.weight.coerceAtLeast(1).toDouble()))
+            }
+            if (seg.length >= 3) {
+                beamViterbiDecode(snap, seg, beamWidth = 3, prevContext = "", applyLearnedBoost = applyLearnedBoost)
+                    .take(3)
+                    .forEach { st ->
+                        if (segList.none { it.first == st.text }) {
+                            segList.add(st.text to st.score)
+                        }
+                    }
+            }
+            if (segList.isEmpty() && seg.length == 1) {
+                snap.singleLetterIndex[seg[0]]?.take(4)?.forEach { w ->
+                    segList.add(w.text to kotlin.math.ln(w.weight.coerceAtLeast(1).toDouble()))
+                }
+            }
+            segList.take(5)
+        }
+
+        if (perSegOptions.all { it.isNotEmpty() }) {
+            var beam = listOf("" to 0.0)
+            for (segOpts in perSegOptions) {
+                val nextBeam = ArrayList<Pair<String, Double>>(24)
+                for ((prefixText, prefixScore) in beam) {
+                    val ctx = prefixText.ifEmpty { prevContext }
+                    for ((piece, pieceScore) in segOpts) {
+                        val bgBonus = if (ctx.isNotEmpty()) {
+                            computeBigramTransitionBonus(snap, ctx, piece, applyLearnedBoost)
+                        } else {
+                            0.0
+                        }
+                        nextBeam.add((prefixText + piece) to (prefixScore + pieceScore + bgBonus))
+                    }
+                }
+                beam = nextBeam.sortedByDescending { it.second }.distinctBy { it.first }.take(8)
+            }
+            beam.forEach { (composed, _) -> addUnique(composed, rawBufferLen) }
+        }
+
+        // 3. Partial prefix selection for first segment (consumes trailing "'" too)
+        if (allowPartialPrefix) {
+            val firstSeg = segments[0]
+            val consumeFirst = (firstSeg.length + 1).coerceAtMost(rawBufferLen)
+            snap.pinyinIndex[firstSeg]?.take(8)?.forEach { addUnique(it.text, consumeFirst) }
+        }
+    }
+
     /** Resolves the highest-scoring full pinyin string for T9 digits or Shuangpin so Cloud Pinyin works seamlessly across all Chinese layouts! */
     fun resolveCloudPinyinQuery(buffer: String, schema: InputSchema, selectedT9Syllable: String?): String? {
-        val lower = buffer.lowercase()
+        val lower = buffer.lowercase().trimEnd('\'')
+        if (lower.contains("''")) return null
         return when (schema) {
-            InputSchema.PINYIN_26 -> if (lower.length in 3..48 && lower.all { it in 'a'..'z' }) lower else null
+            InputSchema.PINYIN_26 -> if (lower.length in 3..48 && lower.all { it in 'a'..'z' || it == '\'' }) lower else null
             InputSchema.SHUANGPIN_FLYPY, InputSchema.SHUANGPIN_MSPY, InputSchema.SHUANGPIN_ZRM -> {
-                if (lower.length in 4..32 && lower.all { it in 'a'..'z' }) {
-                    expandShuangpin(lower, schema).takeIf { it.length in 3..48 && it.all { c -> c in 'a'..'z' } }
+                if (lower.length in 4..32 && lower.all { it in 'a'..'z' || it == '\'' }) {
+                    val expanded = lower.split('\'').filter { it.isNotEmpty() }.joinToString("'") { expandShuangpin(it, schema) }
+                    expanded.takeIf { it.length in 3..48 && it.all { c -> c in 'a'..'z' || c == '\'' } }
                 } else {
                     null
                 }
             }
             InputSchema.PINYIN_T9 -> {
-                if (lower.length !in 4..36 || !lower.all { it in '2'..'9' }) return null
+                if (lower.length !in 4..36 || !lower.all { it in '2'..'9' || it == '\'' }) return null
                 val snap = index
                 val t9Map = buildT9SyllableMap(snap)
+                if (lower.contains('\'')) {
+                    val segs = lower.split('\'').filter { it.isNotEmpty() }
+                    if (segs.isEmpty()) return null
+                    val bestPerSeg = segs.map { seg ->
+                        expandT9DigitPaths(t9Map, seg, maxPaths = 3).firstOrNull() ?: return null
+                    }
+                    return bestPerSeg.joinToString("'").takeIf { it.length in 3..48 }
+                }
                 val paths = if (!selectedT9Syllable.isNullOrBlank()) {
                     val selLen = selectedT9Syllable.length.coerceAtMost(lower.length)
                     if (selLen == lower.length) listOf(selectedT9Syllable)
@@ -1178,10 +1316,76 @@ class FallbackOfflineEngine {
         prevContext: String = "",
         applyLearnedBoost: Boolean = true,
     ): Pair<List<CandidateItem>, List<String>> {
-        if (digits.isEmpty() || !digits.all { it in '2'..'9' }) {
+        if (digits.isEmpty() || !digits.all { it in '2'..'9' || it == '\'' }) {
             return emptyList<CandidateItem>() to emptyList()
         }
         val t9Map = buildT9SyllableMap(snap)
+        if (digits.contains('\'')) {
+            val digitSegs = digits.split('\'').filter { it.isNotEmpty() }
+            if (digitSegs.isEmpty()) return emptyList<CandidateItem>() to emptyList()
+            if (digitSegs.size == 1) {
+                val (cands, syls) = decodeT9Sentence(snap, digitSegs[0], selectedSyllable, prevContext, applyLearnedBoost)
+                return cands.map { it.copy(consumedLength = digits.length) } to syls
+            }
+            val firstSegDigits = digitSegs[0]
+            val firstSyls = LinkedHashSet<String>()
+            for (len in minOf(6, firstSegDigits.length) downTo 1) {
+                t9Map[firstSegDigits.substring(0, len)]?.forEach { firstSyls.add(it) }
+            }
+            val perSegPinyins = digitSegs.map { seg ->
+                expandT9DigitPaths(t9Map, seg, maxPaths = 6)
+            }
+            val out = LinkedHashSet<CandidateItem>()
+            if (perSegPinyins.all { it.isNotEmpty() }) {
+                var combos = listOf("")
+                for (opts in perSegPinyins) {
+                    val next = ArrayList<String>(24)
+                    for (p in combos) {
+                        for (o in opts.take(5)) {
+                            next.add(if (p.isEmpty()) o else "$p'$o")
+                        }
+                    }
+                    combos = next.take(24)
+                }
+                // Rank direct multi-char dictionary hits across ALL T9 syllable combos by real corpus weight first!
+                val minChars = digitSegs.size
+                val rankedDirect = ArrayList<Pair<String, Double>>()
+                for (pyQuery in combos) {
+                    val joined = pyQuery.replace("'", "")
+                    snap.pinyinIndex[joined]
+                        ?.asSequence()
+                        ?.filter { it.text.length >= minChars }
+                        ?.take(4)
+                        ?.forEach { w ->
+                            val ctxBonus = if (prevContext.isNotEmpty()) {
+                                computeBigramTransitionBonus(snap, prevContext, w.text, applyLearnedBoost)
+                            } else {
+                                0.0
+                            }
+                            rankedDirect.add(w.text to (kotlin.math.ln(w.weight.coerceAtLeast(1).toDouble()) + ctxBonus))
+                        }
+                }
+                val seen = HashSet<String>()
+                rankedDirect.sortedByDescending { it.second }.forEach { (word, _) ->
+                    if (out.size < 18 && seen.add(word)) {
+                        out.add(CandidateItem(word, "", CandidateSource.FALLBACK_OFFLINE, consumedLength = digits.length))
+                    }
+                }
+                for (pyQuery in combos.take(6)) {
+                    if (out.size >= 24) break
+                    lookupExplicitSegmentedPinyin(
+                        snap = snap,
+                        query = pyQuery,
+                        rawBufferLen = digits.length,
+                        out = out,
+                        allowPartialPrefix = false,
+                        prevContext = prevContext,
+                        applyLearnedBoost = applyLearnedBoost,
+                    )
+                }
+            }
+            return out.take(24) to firstSyls.take(16).toList()
+        }
         val firstSyllables = LinkedHashSet<String>()
         val maxFirstLen = minOf(6, digits.length)
         for (len in maxFirstLen downTo 1) {

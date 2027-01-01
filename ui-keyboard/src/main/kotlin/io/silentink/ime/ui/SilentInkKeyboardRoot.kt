@@ -324,6 +324,7 @@ fun SilentInkKeyboardRoot(
                                         editorAction = fieldPolicy.editorAction,
                                         isUriField = fieldPolicy.isUriField,
                                         isEmailField = fieldPolicy.isEmailField,
+                                        isComposing = snapshot.preedit.isNotEmpty(),
                                         uiConfig = uiConfig,
                                         palette = palette,
                                         onAction = dispatchWithFeedback,

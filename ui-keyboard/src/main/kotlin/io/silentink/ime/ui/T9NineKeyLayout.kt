@@ -155,14 +155,19 @@ fun T9NineKeyLayout(
                     horizontalArrangement = Arrangement.spacedBy(gapH),
                 ) {
                     row.forEach { cell ->
+                        val isComposingT9Sep = !isStroke && cell.digit == '1' && snapshot.preedit.isNotEmpty()
+                        val displayCell = if (isComposingT9Sep) T9Cell('1', "分词", "'") else cell
                         T9TactileKey(
-                            cell = cell,
+                            cell = displayCell,
                             uiConfig = uiConfig,
                             palette = palette,
                             radius = radius,
+                            accentPrimary = isComposingT9Sep,
                             modifier = Modifier.weight(1f),
                             onTap = {
-                                if (!isStroke && cell.digit == '1') {
+                                if (isComposingT9Sep) {
+                                    onAction(KeyboardAction.InsertSyllableSeparator)
+                                } else if (!isStroke && cell.digit == '1') {
                                     onAction(KeyboardAction.CommitDirect("，"))
                                 } else if (isStroke && cell.digit in listOf('1', '2', '3')) {
                                     onAction(KeyboardAction.CommitDirect(cell.primary))
@@ -362,6 +367,7 @@ private fun T9TactileKey(
     uiConfig: KeyboardUiConfig,
     palette: KeyboardPalette,
     radius: RoundedCornerShape,
+    accentPrimary: Boolean = false,
     modifier: Modifier = Modifier,
     onTap: () -> Unit,
 ) {
@@ -414,7 +420,7 @@ private fun T9TactileKey(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = cell.primary,
-                color = palette.keyText,
+                color = if (accentPrimary) palette.accentKeyBackground else palette.keyText,
                 fontSize = 16.sp,
                 fontWeight = FontWeight.SemiBold,
             )

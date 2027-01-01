@@ -70,6 +70,7 @@ data class QuickPasteSuggestion(
 
 sealed interface KeyboardAction {
     data class KeyChar(val ch: Char, val altChar: Char? = null) : KeyboardAction
+    data object InsertSyllableSeparator : KeyboardAction
     data class CommitDirect(val text: String) : KeyboardAction
     data class ApplyOtpCode(val code: String) : KeyboardAction
     data object DismissOtpCode : KeyboardAction

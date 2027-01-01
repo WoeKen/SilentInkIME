@@ -273,6 +273,16 @@ class FallbackOfflineEngineTest {
             assertEquals("Receive", enTypo2.first().text)
             val (enSwap, _) = engine.decode("helo", InputSchema.ENGLISH_CODING)
             assertEquals("hello", enSwap.first().text)
+
+            // 14. v2.3.5 Explicit syllable separator (') for ambiguous pinyin & T9 (e.g. xi'an -> 西安, not 先)
+            val (xianSep, _) = engine.decode("xi'an", InputSchema.PINYIN_26)
+            assertEquals("西安", xianSep.first().text)
+            assertEquals("xi'an", engine.formatSpacedPreedit("xi'an", InputSchema.PINYIN_26))
+            assertEquals("xi'an", engine.resolveCloudPinyinQuery("xi'an", InputSchema.PINYIN_26, null))
+            assertEquals("xi'an", CloudPinyinClient.sanitizePinyinWithSeparator("xi'an"))
+            assertEquals("xi'an", CloudPinyinClient.sanitizePinyinWithSeparator("xi'an'"))
+            val (t9Sep, _) = engine.decode("94'26", InputSchema.PINYIN_T9)
+            assertTrue("T9 94'26 should contain 西安, got: ${t9Sep.take(6).map { it.text }}", t9Sep.take(6).any { it.text == "西安" })
         } finally {
             tempDir.deleteRecursively()
         }

@@ -189,6 +189,7 @@ fun QwertyAndCodingLayout(
     editorAction: EditorAction,
     isUriField: Boolean,
     isEmailField: Boolean,
+    isComposing: Boolean = false,
     uiConfig: KeyboardUiConfig,
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
@@ -414,6 +415,12 @@ fun QwertyAndCodingLayout(
                             .fillMaxWidth()
                             .height(keyRowHeight + gapV),
                     ) {
+                        val showSeparatorKey = isComposing && (
+                            schema == InputSchema.PINYIN_26 ||
+                                schema == InputSchema.SHUANGPIN_FLYPY ||
+                                schema == InputSchema.SHUANGPIN_MSPY ||
+                                schema == InputSchema.SHUANGPIN_ZRM
+                            )
                         Box(
                             modifier = Modifier
                                 .weight(1.45f)
@@ -421,20 +428,42 @@ fun QwertyAndCodingLayout(
                                 .padding(horizontal = gapH / 2, vertical = gapV / 2)
                                 .clip(radius)
                                 .background(
-                                    if (shiftState == ShiftState.CAPS_LOCK) palette.accentKeyBackground
+                                    if (!showSeparatorKey && shiftState == ShiftState.CAPS_LOCK) palette.accentKeyBackground
                                     else palette.actionKeyBackground,
                                 )
-                                .clickable { onAction(KeyboardAction.ToggleShift) },
+                                .clickable {
+                                    if (showSeparatorKey) {
+                                        onAction(KeyboardAction.InsertSyllableSeparator)
+                                    } else {
+                                        onAction(KeyboardAction.ToggleShift)
+                                    }
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardCapslock,
-                                contentDescription = "大小写切换",
-                                tint = if (shiftState == ShiftState.CAPS_LOCK) palette.accentKeyText
-                                else if (shiftState == ShiftState.UPPER_ONCE) palette.accentKeyBackground
-                                else palette.keyText,
-                                modifier = Modifier.size(20.dp),
-                            )
+                            if (showSeparatorKey) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "分词",
+                                        color = palette.accentKeyBackground,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = "'",
+                                        color = palette.keySubText,
+                                        fontSize = 10.sp,
+                                    )
+                                }
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardCapslock,
+                                    contentDescription = "大小写切换",
+                                    tint = if (shiftState == ShiftState.CAPS_LOCK) palette.accentKeyText
+                                    else if (shiftState == ShiftState.UPPER_ONCE) palette.accentKeyBackground
+                                    else palette.keyText,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
                         }
 
                         ROW_3.forEachIndexed { idx, spec ->

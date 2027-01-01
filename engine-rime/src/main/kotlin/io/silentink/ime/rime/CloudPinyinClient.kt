@@ -137,7 +137,7 @@ class CloudPinyinClient {
         maxResults: Int = 5,
     ): List<CandidateItem> {
         if (provider == CloudProvider.OFF) return emptyList()
-        val query = sanitizePinyinOnly(rawPinyin) ?: return emptyList()
+        val query = sanitizePinyinWithSeparator(rawPinyin) ?: return emptyList()
 
         synchronized(ramCache) {
             ramCache[query]?.let { return it }
@@ -253,6 +253,7 @@ class CloudPinyinClient {
         private const val HOST_DICT_YOUDAO = "dict.youdao.com"
         private val ALLOWED_HOSTS = setOf(HOST_GOOGLE_CN, HOST_GOOGLE_GLOBAL)
         private val STRICT_PINYIN_REGEX = Regex("^[a-z]{2,48}$")
+        private val STRICT_SEPARATED_PINYIN_REGEX = Regex("^[a-z][a-z']{1,47}$")
         private const val CONNECT_TIMEOUT_MS = 900
         private const val READ_TIMEOUT_MS = 1100
         private const val MAX_RESPONSE_CHARS = 8_192
@@ -261,6 +262,13 @@ class CloudPinyinClient {
         internal fun sanitizePinyinOnly(raw: String): String? {
             val clean = raw.trim().lowercase()
             return if (STRICT_PINYIN_REGEX.matches(clean)) clean else null
+        }
+
+        internal fun sanitizePinyinWithSeparator(raw: String): String? {
+            val clean = raw.trim().lowercase().trimEnd('\'')
+            if (clean.length !in 2..48) return null
+            if (clean.contains("''")) return null
+            return if (STRICT_SEPARATED_PINYIN_REGEX.matches(clean)) clean else null
         }
     }
 }

@@ -218,6 +218,40 @@ class RimeEngine(
             }
         }
 
+    suspend fun insertSyllableSeparator(): KeyProcessResult =
+        withContext(Dispatchers.Default) {
+            mutex.withLock {
+                if (composingBuffer.isEmpty() || composingBuffer.last() == '\'') {
+                    return@withLock KeyProcessResult(committedText = null, preedit = _snapshot.value.preedit, consumed = true)
+                }
+                if (nativeStarted && activeSchema != InputSchema.PINYIN_T9) {
+                    val handled = RimeNativeBridge.processKey('\''.code, 0)
+                    if (handled) {
+                        val state = RimeNativeBridge.pollState()
+                        _snapshot.value = EngineSnapshot(
+                            schema = activeSchema,
+                            preedit = state.preedit,
+                            candidates = state.candidates.map { CandidateItem(it.text, it.comment, CandidateSource.RIME) },
+                            isNativeLibrimeActive = true,
+                            isIncognitoLocked = incognitoMode,
+                            loadedWordCount = fallback.loadedWordCount,
+                        )
+                        return@withLock KeyProcessResult(
+                            committedText = state.commit.takeIf { it.isNotEmpty() },
+                            preedit = state.preedit,
+                            consumed = true,
+                        )
+                    }
+                }
+                composingBuffer.append('\'')
+                composingAltChars.add(null)
+                selectedT9Syllable = null
+                currentAssociations = emptyList()
+                publishState()
+                KeyProcessResult(committedText = null, preedit = _snapshot.value.preedit, consumed = true)
+            }
+        }
+
     suspend fun processBackspace(): Boolean = withContext(Dispatchers.Default) {
         mutex.withLock {
             if (nativeStarted && _snapshot.value.preedit.isNotEmpty()) {
@@ -268,7 +302,7 @@ class RimeEngine(
             }
 
             val consumeLen = chosen.consumedLength.takeIf { it > 0 } ?: composingBuffer.length
-            val consumedCode = composingBuffer.substring(0, minOf(consumeLen, composingBuffer.length))
+            val consumedCode = composingBuffer.substring(0, minOf(consumeLen, composingBuffer.length)).replace("'", "")
             val prevTailBeforeCommit = recentCommittedTail
             if (canWriteLearning && consumedCode.isNotEmpty()) {
                 fallback.recordLearnedWord(consumedCode, chosen.text)

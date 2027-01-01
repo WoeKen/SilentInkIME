@@ -624,9 +624,25 @@ class SilentInkImeService :
                 }
             }
 
+            is KeyboardAction.InsertSyllableSeparator -> {
+                dismissToolbarNotice()
+                quickPasteSuggestion.value = null
+                val result = app.rimeEngine.insertSyllableSeparator()
+                if (result.preedit.isNotEmpty()) {
+                    updateComposingDisplay(result.preedit)
+                }
+            }
+
             is KeyboardAction.CommitDirect -> {
                 lastEmptySpaceTimestampMs = 0L
                 val snap = app.rimeEngine.snapshot.value
+                if (action.text == "'" && snap.preedit.isNotEmpty() && snap.schema != InputSchema.ENGLISH_CODING) {
+                    val result = app.rimeEngine.insertSyllableSeparator()
+                    if (result.preedit.isNotEmpty()) {
+                        updateComposingDisplay(result.preedit)
+                    }
+                    return
+                }
                 if (snap.preedit.isNotEmpty()) {
                     val isAsciiUrlOrEmailSep = (fieldPolicy.value.isUriField || fieldPolicy.value.isEmailField) &&
                         (action.text == "." || action.text == "/" || action.text == "@" || action.text == ".com")
