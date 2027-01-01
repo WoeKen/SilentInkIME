@@ -24,13 +24,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tag
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -88,18 +88,18 @@ fun MoreToolsPanel(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ToolGridTile(
+                icon = Icons.Rounded.Dialpad,
+                label = "数字键盘",
+                palette = palette,
+                modifier = Modifier.weight(1f),
+            ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.NUMBER_PAD)) }
+
+            ToolGridTile(
                 icon = Icons.Rounded.Draw,
                 label = "离线手写",
                 palette = palette,
                 modifier = Modifier.weight(1f),
             ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.HANDWRITING)) }
-
-            ToolGridTile(
-                icon = Icons.Rounded.OpenWith,
-                label = "文本编辑",
-                palette = palette,
-                modifier = Modifier.weight(1f),
-            ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.TEXT_EDIT)) }
 
             ToolGridTile(
                 icon = Icons.Rounded.Keyboard,
@@ -109,11 +109,11 @@ fun MoreToolsPanel(
             ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SCHEMA_PICKER)) }
 
             ToolGridTile(
-                icon = Icons.Rounded.Tune,
-                label = modeLabel,
+                icon = Icons.Rounded.OpenWith,
+                label = "文本编辑",
                 palette = palette,
                 modifier = Modifier.weight(1f),
-            ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SCHEMA_PICKER)) }
+            ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.TEXT_EDIT)) }
         }
 
         Row(

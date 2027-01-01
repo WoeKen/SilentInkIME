@@ -171,39 +171,77 @@ fun EmojiAndSymbolsPanel(
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
-    val tabs = listOf("Emoji", "颜文字", "中文标点", "英文符号", "数理箭头")
-    var selectedTab by remember { mutableIntStateOf(if (startOnSymbols) 2 else 0) }
-    var keepPanelLocked by remember { mutableStateOf(false) }
-
-    val itemsByTab = remember {
+    // Strictly separated Emoji categories vs Symbol categories (no more mixed hodgepodge!)
+    val emojiTabs = remember { listOf("常用", "情绪", "手势", "生活", "颜文字") }
+    val emojiItems = remember {
         listOf(
             listOf(
-                "😀", "😂", "🥹", "😍", "🤔", "😎", "🥳", "😭", "👍", "👎",
-                "🙏", "🔥", "✨", "🎉", "❤️", "🔒", "🛡️", "🚀", "💻", "📱",
-                "⚡", "🌙", "☕", "🍵", "🎯", "📌", "✅", "❌", "⚠️", "👀",
+                "😀", "😂", "🥹", "😍", "🤔", "😎", "🥳", "😭", "😅", "🤣",
+                "👍", "🙏", "❤️", "🔥", "✨", "🎉", "👌", "🤝", "💪", "👀",
+                "😊", "😁", "😉", "😌", "🥰", "🤩", "😴", "🤯",
+            ),
+            listOf(
+                "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🤣", "🥲", "😊",
+                "😇", "🙂", "🙃", "😉", "😍", "🥰", "😘", "😋", "😜", "🤪",
+                "🤨", "🧐", "🤓", "😎", "🥳", "😏", "😒", "😞", "😔", "😟",
+                "😕", "🙁", "😣", "😖", "😫", "😩", "🥺", "😢", "😭", "😤",
+                "😠", "😡", "🤬", "🤯", "😳", "🥵", "🥶", "😱", "😨", "😰",
+            ),
+            listOf(
+                "👍", "👎", "👏", "🙌", "👐", "🤲", "🤝", "🙏", "✌️", "🤞",
+                "🤟", "🤘", "🤙", "👌", "🤌", "🤏", "👈", "👉", "👆", "👇",
+                "☝️", "✋", "🤚", "🖐️", "🖖", "👋", "💪", "✍️", "🫶", "❤️",
+            ),
+            listOf(
+                "☕", "🍵", "🧋", "🍺", "🍜", "🍲", "🍔", "🍕", "🍰", "🍎",
+                "📱", "💻", "⌨️", "🎧", "🎮", "📷", "🚀", "🚗", "✈️", "🏠",
+                "🔒", "🛡️", "⚡", "🌙", "☀️", "🌧️", "📌", "🎯", "✅", "❌",
             ),
             listOf(
                 "(・ω・)", "(≧▽≦)", "(╯°□°）╯︵ ┻━┻", "¯\\_(ツ)_/¯", "(T_T)",
                 "(¬_¬)", "(ง •̀_•́)ง", "(｡•̀ᴗ-)✧", "(つ´ω`)つ", "(*^▽^*)",
                 "QAQ", "Orz", "(●'◡'●)", "(づ￣ 3￣)づ", "(=^･ω･^=)",
             ),
+        )
+    }
+
+    val symbolTabs = remember { listOf("中文", "英文", "括号", "数理", "箭头序号") }
+    val symbolItems = remember {
+        listOf(
             listOf(
-                "，", "。", "、", "？", "！", "：", "；", "“", "”", "‘",
-                "’", "（", "）", "【", "】", "《", "》", "——", "……", "·",
-                "～", "￥", "「", "」", "『", "』",
+                "，", "。", "、", "？", "！", "：", "；", "……", "——", "·",
+                "～", "￥", "％", "＃", "＠", "＆", "＊", "＋", "－", "＝",
+                "／", "｜", "＼", "＿", "＾", "｀",
             ),
             listOf(
-                "!", "@", "#", "$", "%", "^", "&", "*", "(", ")",
-                "-", "_", "=", "+", "[", "]", "{", "}", "\\", "|",
-                ";", ":", "'", "\"", ",", ".", "<", ">", "/", "?", "~", "`",
+                ",", ".", "?", "!", ":", ";", "'", "\"", "-", "_",
+                "/", "\\", "|", "@", "#", "$", "%", "^", "&", "*",
+                "+", "=", "~", "`", "<", ">",
             ),
             listOf(
-                "←", "→", "↑", "↓", "↔", "⇒", "⇔", "±", "×", "÷",
-                "≠", "≈", "≤", "≥", "∞", "√", "∑", "π", "°", "‰",
-                "§", "†", "‡", "•", "★", "☆", "✓", "✗",
+                "（", "）", "【", "】", "《", "》", "「", "」", "『", "』",
+                "“", "”", "‘", "’", "〔", "〕", "〈", "〉", "(", ")",
+                "[", "]", "{", "}", "<", ">",
+            ),
+            listOf(
+                "+", "-", "×", "÷", "=", "≠", "≈", "≤", "≥", "±",
+                "%", "‰", "°", "℃", "√", "∞", "∑", "π", "￥", "$",
+                "€", "£", "§", "†", "‡", "•",
+            ),
+            listOf(
+                "←", "→", "↑", "↓", "↔", "↕", "⇒", "⇐", "⇔", "↗",
+                "↘", "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨",
+                "⑩", "★", "☆", "✓", "✗", "◆", "●", "○",
             ),
         )
     }
+
+    var selectedTab by remember(startOnSymbols) { mutableIntStateOf(0) }
+    var keepPanelLocked by remember { mutableStateOf(false) }
+
+    val activeTabs = if (startOnSymbols) symbolTabs else emojiTabs
+    val activeItems = if (startOnSymbols) symbolItems else emojiItems
+    val safeTab = selectedTab.coerceIn(0, activeTabs.lastIndex)
 
     Column(
         modifier = Modifier
@@ -215,21 +253,22 @@ fun EmojiAndSymbolsPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            tabs.forEachIndexed { idx, label ->
+            activeTabs.forEachIndexed { idx, label ->
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (selectedTab == idx) palette.accentKeyBackground else palette.actionKeyBackground)
+                        .background(if (safeTab == idx) palette.accentKeyBackground else palette.actionKeyBackground)
                         .clickable { selectedTab = idx }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 ) {
                     Text(
                         text = label,
-                        color = if (selectedTab == idx) palette.accentKeyText else palette.keyText,
+                        color = if (safeTab == idx) palette.accentKeyText else palette.keyText,
                         fontSize = 12.sp,
+                        fontWeight = if (safeTab == idx) FontWeight.SemiBold else FontWeight.Normal,
                     )
                 }
             }
@@ -244,7 +283,7 @@ fun EmojiAndSymbolsPanel(
                 ) {
                     Icon(
                         imageVector = if (keepPanelLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                        contentDescription = if (keepPanelLocked) "已锁定连打符号" else "点击锁定连打符号",
+                        contentDescription = if (keepPanelLocked) "已锁定连打" else "点击锁定连打",
                         tint = if (keepPanelLocked) palette.accentKeyText else palette.keyText,
                         modifier = Modifier.size(15.dp),
                     )
@@ -254,31 +293,40 @@ fun EmojiAndSymbolsPanel(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .background(palette.actionKeyBackground)
-                    .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.NUMBER_PAD)) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .clickable {
+                        val next = if (startOnSymbols) KeyboardPanel.NUMBER_PAD else KeyboardPanel.SYMBOLS
+                        onAction(KeyboardAction.OpenPanel(next))
+                    }
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
             ) {
-                Text(text = "123", color = palette.accentKeyBackground, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = if (startOnSymbols) "123" else "符号",
+                    color = palette.accentKeyBackground,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
                     .background(palette.actionKeyBackground)
                     .clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD)) }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                    .padding(horizontal = 9.dp, vertical = 5.dp),
             ) {
-                Text(text = "返回键盘", color = palette.keyText, fontSize = 12.sp)
+                Text(text = "返回", color = palette.keyText, fontSize = 12.sp)
             }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
-        val cols = if (selectedTab == 1) 3 else 7
+        val isKaomoji = !startOnSymbols && safeTab == 4
+        val cols = if (isKaomoji) 3 else 7
         LazyVerticalGrid(
             columns = GridCells.Fixed(cols),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            items(itemsByTab[selectedTab]) { item ->
+            items(activeItems[safeTab]) { item ->
                 Box(
                     modifier = Modifier
                         .height(38.dp)
@@ -295,7 +343,7 @@ fun EmojiAndSymbolsPanel(
                     Text(
                         text = item,
                         color = palette.keyText,
-                        fontSize = if (selectedTab == 1) 11.sp else 17.sp,
+                        fontSize = if (isKaomoji) 11.sp else 17.sp,
                         maxLines = 1,
                     )
                 }
@@ -670,6 +718,25 @@ fun SchemaAndModePickerPanel(
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
+    // 0 = 常用主力, 1 = 双拼与形码
+    var groupTab by remember(currentSchema) {
+        mutableIntStateOf(
+            if (currentSchema in listOf(InputSchema.PINYIN_26, InputSchema.PINYIN_T9, InputSchema.ENGLISH_CODING)) 0 else 1,
+        )
+    }
+    val shownSchemas = if (groupTab == 0) {
+        listOf(InputSchema.PINYIN_26, InputSchema.PINYIN_T9, InputSchema.ENGLISH_CODING)
+    } else {
+        listOf(
+            InputSchema.SHUANGPIN_FLYPY,
+            InputSchema.SHUANGPIN_MSPY,
+            InputSchema.SHUANGPIN_ZRM,
+            InputSchema.STROKE,
+            InputSchema.WUBI_86,
+            InputSchema.CANGJIE_5,
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -677,18 +744,47 @@ fun SchemaAndModePickerPanel(
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(text = "输入方案（零审查本地词库）", color = palette.keySubText, fontSize = 11.sp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf("常用主力", "双拼 / 形码").forEachIndexed { idx, label ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (groupTab == idx) palette.accentKeyBackground else palette.actionKeyBackground)
+                        .clickable { groupTab = idx }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = label,
+                        color = if (groupTab == idx) palette.accentKeyText else palette.keyText,
+                        fontSize = 11.sp,
+                        fontWeight = if (groupTab == idx) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = "返回",
+                color = palette.accentKeyBackground,
+                fontSize = 12.sp,
+                modifier = Modifier.clickable { onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD)) },
+            )
+        }
+
         LazyVerticalGrid(
             columns = GridCells.Fixed(3),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.weight(1f),
         ) {
-            items(InputSchema.entries) { schema ->
+            items(shownSchemas) { schema ->
                 val selected = schema == currentSchema
                 Box(
                     modifier = Modifier
-                        .height(38.dp)
+                        .height(42.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (selected) palette.accentKeyBackground else palette.keyBackground)
                         .clickable {

@@ -759,74 +759,75 @@ private fun HomeHubScreen(
         modifier = Modifier.fillMaxWidth(),
     )
 
-    // Single calm Material 3 grouped hub card
-    Surface(
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column {
-            HubRowItem(
-                icon = Icons.Rounded.Keyboard,
-                iconBg = MaterialTheme.colorScheme.primaryContainer,
-                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                title = "输入方案与模糊音",
-                subtitle = "${settings.activeSchema.displayName}${if (settings.fuzzyPinyin.enabled) " · 模糊音开" else ""}",
-                onClick = { onNavigate(SettingsRoute.INPUT_SCHEMES) },
-            )
-            CleanInsetDivider()
-            HubRowItem(
-                icon = Icons.Rounded.Palette,
-                iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                title = "外观主题与手感",
-                subtitle = "${settings.ui.themePreset.displayName} · ${settings.ui.displayMode.displayName}",
-                onClick = { onNavigate(SettingsRoute.APPEARANCE) },
-            )
-            CleanInsetDivider()
-            HubRowItem(
-                icon = Icons.Rounded.Shield,
-                iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                title = "隐私围栏与云候选",
-                subtitle = "${if (auditReport.cloudCandidateEnabled) "日常☁云增强开" else if (settings.privacy.incognitoMode) "全局无痕纯离线" else "纯离线学习"} · 敏感隔离${if (settings.privacy.perAppIsolationEnabled) "开" else "关"}",
-                onClick = { onNavigate(SettingsRoute.PRIVACY_SETTINGS) },
-            )
-            CleanInsetDivider()
-            HubRowItem(
-                icon = Icons.Rounded.Book,
-                iconBg = MaterialTheme.colorScheme.primaryContainer,
-                iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                title = "词库、短语与加密备份",
-                subtitle = "已载入 $loadedWordCount 词条 · ${settings.ui.customPhrases.size} 条短语",
-                onClick = { onNavigate(SettingsRoute.DICT_AND_BACKUP) },
-            )
-            CleanInsetDivider()
-            HubRowItem(
-                icon = Icons.Rounded.Memory,
-                iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                title = "语音与手写引擎",
-                subtitle = "语音：${settings.privacy.voiceConfig.mode.displayName} · 离线手写就绪",
-                onClick = { onNavigate(SettingsRoute.OFFLINE_ENGINES) },
-            )
-            CleanInsetDivider()
-            val updateSubtitle = when {
-                isDownloadingUpdate -> "正在后台下载更新 ${(downloadFraction * 100).toInt()}% · 点此查看"
-                isCheckingUpdate -> "正在检查 GitHub 新版本…"
-                availableUpdate != null -> "发现新版本 ${availableUpdate.tagName} · 点此一键升级"
-                updateCheckResult is UpdateCheckResult.UpToDate -> "已是最新 v$currentCleanVersion · ${settings.updater.channel.displayName}"
-                else -> "当前 v$currentCleanVersion · ${settings.updater.channel.displayName}"
-            }
-            HubRowItem(
-                icon = Icons.Rounded.SystemUpdate,
-                iconBg = if (availableUpdate != null) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer,
-                iconTint = if (availableUpdate != null) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer,
-                title = "软件实时更新",
-                subtitle = updateSubtitle,
-                onClick = { onNavigate(SettingsRoute.APP_UPDATE) },
-            )
-        }
+    // Cleanly categorized Material 3 hub groups (zero hodgepodge!)
+    SectionLabel("输入体验")
+    GroupedSurface {
+        HubRowItem(
+            icon = Icons.Rounded.Keyboard,
+            iconBg = MaterialTheme.colorScheme.primaryContainer,
+            iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+            title = "输入方案与模糊音",
+            subtitle = "${settings.activeSchema.displayName}${if (settings.fuzzyPinyin.enabled) " · 模糊音开" else ""}",
+            onClick = { onNavigate(SettingsRoute.INPUT_SCHEMES) },
+        )
+        CleanInsetDivider()
+        HubRowItem(
+            icon = Icons.Rounded.Palette,
+            iconBg = MaterialTheme.colorScheme.secondaryContainer,
+            iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+            title = "外观主题与手感",
+            subtitle = "${settings.ui.themePreset.displayName} · ${settings.ui.displayMode.displayName}",
+            onClick = { onNavigate(SettingsRoute.APPEARANCE) },
+        )
+        CleanInsetDivider()
+        HubRowItem(
+            icon = Icons.Rounded.Memory,
+            iconBg = MaterialTheme.colorScheme.secondaryContainer,
+            iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+            title = "语音与手写引擎",
+            subtitle = "语音：${settings.privacy.voiceConfig.mode.displayName} · 离线手写就绪",
+            onClick = { onNavigate(SettingsRoute.OFFLINE_ENGINES) },
+        )
+    }
+
+    SectionLabel("隐私与词库")
+    GroupedSurface {
+        HubRowItem(
+            icon = Icons.Rounded.Shield,
+            iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+            iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+            title = "隐私围栏与云候选",
+            subtitle = "${if (auditReport.cloudCandidateEnabled) "日常☁云增强开" else if (settings.privacy.incognitoMode) "全局无痕纯离线" else "纯离线学习"} · 敏感隔离${if (settings.privacy.perAppIsolationEnabled) "开" else "关"}",
+            onClick = { onNavigate(SettingsRoute.PRIVACY_SETTINGS) },
+        )
+        CleanInsetDivider()
+        HubRowItem(
+            icon = Icons.Rounded.Book,
+            iconBg = MaterialTheme.colorScheme.primaryContainer,
+            iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+            title = "词库、短语与加密备份",
+            subtitle = "已载入 $loadedWordCount 词条 · ${settings.ui.customPhrases.size} 条短语",
+            onClick = { onNavigate(SettingsRoute.DICT_AND_BACKUP) },
+        )
+    }
+
+    SectionLabel("软件更新")
+    val updateSubtitle = when {
+        isDownloadingUpdate -> "正在后台下载更新 ${(downloadFraction * 100).toInt()}% · 点此查看"
+        isCheckingUpdate -> "正在检查 GitHub 新版本…"
+        availableUpdate != null -> "发现新版本 ${availableUpdate.tagName} · 点此一键升级"
+        updateCheckResult is UpdateCheckResult.UpToDate -> "已是最新 v$currentCleanVersion · ${settings.updater.channel.displayName}"
+        else -> "当前 v$currentCleanVersion · ${settings.updater.channel.displayName}"
+    }
+    GroupedSurface {
+        HubRowItem(
+            icon = Icons.Rounded.SystemUpdate,
+            iconBg = if (availableUpdate != null) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer,
+            iconTint = if (availableUpdate != null) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer,
+            title = "软件实时更新",
+            subtitle = updateSubtitle,
+            onClick = { onNavigate(SettingsRoute.APP_UPDATE) },
+        )
     }
 }
 

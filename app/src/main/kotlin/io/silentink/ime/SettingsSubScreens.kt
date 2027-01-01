@@ -261,10 +261,54 @@ internal fun InputSchemesSubScreen(
     onSelectSchema: (InputSchema) -> Unit,
     onUpdateFuzzy: ((FuzzyPinyinConfig) -> FuzzyPinyinConfig) -> Unit,
 ) {
-    SectionLabel("离线输入方案（零审查词库）")
+    val primarySchemas = listOf(InputSchema.PINYIN_26, InputSchema.PINYIN_T9, InputSchema.ENGLISH_CODING)
+    val shuangpinSchemas = listOf(InputSchema.SHUANGPIN_FLYPY, InputSchema.SHUANGPIN_MSPY, InputSchema.SHUANGPIN_ZRM)
+    val shapeSchemas = listOf(InputSchema.STROKE, InputSchema.WUBI_86, InputSchema.CANGJIE_5)
+
+    SectionLabel("常用主力（推荐日常使用）")
+    SchemaGroupCard(primarySchemas, settings.activeSchema, onSelectSchema)
+
+    SectionLabel("双拼进阶（两键一字 · 需熟悉键位）")
+    SchemaGroupCard(shuangpinSchemas, settings.activeSchema, onSelectSchema)
+
+    SectionLabel("形码与笔画（按字形/笔顺 · 适合生僻字）")
+    SchemaGroupCard(shapeSchemas, settings.activeSchema, onSelectSchema)
+
+    SectionLabel("拼音模糊音")
     GroupedSurface {
-        InputSchema.entries.forEachIndexed { idx, schema ->
-            val selected = settings.activeSchema == schema
+        CleanSwitchRow("启用模糊音容错", "本地离线生效", settings.fuzzyPinyin.enabled) { v ->
+            onUpdateFuzzy { it.copy(enabled = v) }
+        }
+        if (settings.fuzzyPinyin.enabled) {
+            CleanInsetDivider()
+            CleanSwitchRow("zh / z · ch / c · sh / s", "平翘舌模糊", settings.fuzzyPinyin.zhZ) { v ->
+                onUpdateFuzzy { it.copy(zhZ = v, chC = v, shS = v) }
+            }
+            CleanInsetDivider()
+            CleanSwitchRow("an / ang · en / eng · in / ing", "前后鼻音模糊", settings.fuzzyPinyin.anAng) { v ->
+                onUpdateFuzzy { it.copy(anAng = v, enEng = v, inIng = v) }
+            }
+            CleanInsetDivider()
+            CleanSwitchRow("n / l 鼻边音", null, settings.fuzzyPinyin.nL) { v ->
+                onUpdateFuzzy { it.copy(nL = v) }
+            }
+            CleanInsetDivider()
+            CleanSwitchRow("f / h 声母", null, settings.fuzzyPinyin.fH) { v ->
+                onUpdateFuzzy { it.copy(fH = v) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SchemaGroupCard(
+    schemas: List<InputSchema>,
+    activeSchema: InputSchema,
+    onSelectSchema: (InputSchema) -> Unit,
+) {
+    GroupedSurface {
+        schemas.forEachIndexed { idx, schema ->
+            val selected = activeSchema == schema
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -293,32 +337,7 @@ internal fun InputSchemesSubScreen(
                     )
                 }
             }
-            if (idx < InputSchema.entries.lastIndex) CleanInsetDivider()
-        }
-    }
-
-    SectionLabel("拼音模糊音")
-    GroupedSurface {
-        CleanSwitchRow("启用模糊音容错", "本地离线生效", settings.fuzzyPinyin.enabled) { v ->
-            onUpdateFuzzy { it.copy(enabled = v) }
-        }
-        if (settings.fuzzyPinyin.enabled) {
-            CleanInsetDivider()
-            CleanSwitchRow("zh / z · ch / c · sh / s", "平翘舌模糊", settings.fuzzyPinyin.zhZ) { v ->
-                onUpdateFuzzy { it.copy(zhZ = v, chC = v, shS = v) }
-            }
-            CleanInsetDivider()
-            CleanSwitchRow("an / ang · en / eng · in / ing", "前后鼻音模糊", settings.fuzzyPinyin.anAng) { v ->
-                onUpdateFuzzy { it.copy(anAng = v, enEng = v, inIng = v) }
-            }
-            CleanInsetDivider()
-            CleanSwitchRow("n / l 鼻边音", null, settings.fuzzyPinyin.nL) { v ->
-                onUpdateFuzzy { it.copy(nL = v) }
-            }
-            CleanInsetDivider()
-            CleanSwitchRow("f / h 声母", null, settings.fuzzyPinyin.fH) { v ->
-                onUpdateFuzzy { it.copy(fH = v) }
-            }
+            if (idx < schemas.lastIndex) CleanInsetDivider()
         }
     }
 }
@@ -386,7 +405,7 @@ internal fun AppearanceSubScreen(
         }
     }
 
-    SectionLabel("尺寸与交互手感")
+    SectionLabel("尺寸与键帽质感")
     GroupedSurface {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -414,26 +433,17 @@ internal fun AppearanceSubScreen(
             onUpdateUi { it.copy(keyElevationShadowEnabled = v) }
         }
         CleanInsetDivider()
-        CleanSwitchRow("按键弹出放大气泡", "盲打党可关闭，长按选符号依然保留", settings.ui.keyPopupEnabled) { v ->
-            onUpdateUi { it.copy(keyPopupEnabled = v) }
-        }
-        CleanInsetDivider()
         CleanSwitchRow("显示按键描边", "关闭为柔和微拟物无边框现代质感", settings.ui.showKeyBorders) { v ->
             onUpdateUi { it.copy(showKeyBorders = v) }
         }
         CleanInsetDivider()
-        CleanSwitchRow("顶部独立数字行", null, settings.ui.showNumberRow) { v ->
+        CleanSwitchRow("顶部独立数字行", "在 26 键最上方常驻一排 1–0 数字", settings.ui.showNumberRow) { v ->
             onUpdateUi { it.copy(showNumberRow = v) }
         }
-        CleanInsetDivider()
-        CleanSwitchRow("26 键滑行输入", null, settings.ui.glideTypingEnabled) { v ->
-            onUpdateUi { it.copy(glideTypingEnabled = v) }
-        }
-        CleanInsetDivider()
-        CleanSwitchRow("按键上滑与长按符号", null, settings.ui.flickUpSymbolsEnabled) { v ->
-            onUpdateUi { it.copy(flickUpSymbolsEnabled = v) }
-        }
-        CleanInsetDivider()
+    }
+
+    SectionLabel("打字效率与小智能")
+    GroupedSurface {
         CleanSwitchRow("验证码一键填入并即焚", "聚焦输入框时本机识别剪贴板验证码，点击后立即焚毁", settings.ui.smartOtpBannerEnabled) { v ->
             onUpdateUi { it.copy(smartOtpBannerEnabled = v) }
         }
@@ -448,6 +458,21 @@ internal fun AppearanceSubScreen(
         CleanInsetDivider()
         CleanSwitchRow("双击空格自动出句号", "中文模式出「。」，英文模式出「. 」", settings.ui.doubleSpacePeriodEnabled) { v ->
             onUpdateUi { it.copy(doubleSpacePeriodEnabled = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("26 键滑行输入", null, settings.ui.glideTypingEnabled) { v ->
+            onUpdateUi { it.copy(glideTypingEnabled = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("按键上滑与长按符号", null, settings.ui.flickUpSymbolsEnabled) { v ->
+            onUpdateUi { it.copy(flickUpSymbolsEnabled = v) }
+        }
+    }
+
+    SectionLabel("按键反馈")
+    GroupedSurface {
+        CleanSwitchRow("按键弹出放大气泡", "盲打党可关闭，长按选符号依然保留", settings.ui.keyPopupEnabled) { v ->
+            onUpdateUi { it.copy(keyPopupEnabled = v) }
         }
         CleanInsetDivider()
         CleanSwitchRow("分层触觉振动", null, settings.ui.hapticFeedbackEnabled) { v ->
