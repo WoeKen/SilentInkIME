@@ -77,26 +77,116 @@ private fun adaptivePanelHeight(): androidx.compose.ui.unit.Dp {
 @Composable
 fun ClipboardPanel(
     entries: List<ClipboardEntry>,
+    customPhrases: Map<String, List<String>> = emptyMap(),
     burnAfterPaste: Boolean,
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
+    // 0 = 剪贴板, 1 = 常用语
+    var activeTab by remember { mutableIntStateOf(0) }
+    val phraseList = remember(customPhrases) {
+        customPhrases.entries.flatMap { (code, values) -> values.map { code to it } }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .height(adaptivePanelHeight())
             .padding(8.dp),
     ) {
-        Text(
-            text = if (burnAfterPaste) "纯内存剪贴板 · 阅后即焚已开（粘贴即抹除）" else "纯内存剪贴板 · 零落盘（敏感凭证与链接自动过滤）",
-            color = palette.keySubText,
-            fontSize = 11.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            listOf("剪贴板", "常用语 (${phraseList.size})").forEachIndexed { idx, label ->
+                val selected = activeTab == idx
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (selected) palette.accentKeyBackground else palette.actionKeyBackground)
+                        .clickable { activeTab = idx }
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = label,
+                        color = if (selected) palette.accentKeyText else palette.keyText,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.weight(1f))
+            if (activeTab == 0) {
+                Text(
+                    text = if (burnAfterPaste) "阅后即焚" else "纯内存零落盘",
+                    color = palette.keySubText,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                )
+            } else {
+                Text(
+                    text = "+ 管理常用语",
+                    color = palette.accentKeyBackground,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable { onAction(KeyboardAction.OpenSettingsApp) },
+                )
+            }
+        }
         Spacer(modifier = Modifier.height(6.dp))
 
-        if (entries.isEmpty()) {
+        if (activeTab == 1) {
+            if (phraseList.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "暂无常用语，点右上角「+ 管理常用语」即可加密添加",
+                        color = palette.keySubText,
+                        fontSize = 12.5.sp,
+                    )
+                }
+            } else {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(phraseList) { (code, value) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.keyBackground)
+                                .clickable {
+                                    onAction(KeyboardAction.CommitDirect(value))
+                                    onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
+                                }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(palette.actionKeyBackground)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = code,
+                                    color = palette.accentKeyBackground,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = value,
+                                color = palette.keyText,
+                                fontSize = 13.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (entries.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Text(
                     text = "剪贴板为空（或已随熄屏/超时自动销毁）",
@@ -152,18 +242,25 @@ fun ClipboardPanel(
 fun EmojiAndSymbolsPanel(
     startOnSymbols: Boolean,
     autoReturnAfterSymbol: Boolean = true,
+    recentEmojis: List<String> = emptyList(),
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
-    // Strictly separated Emoji categories vs Symbol categories (no more mixed hodgepodge!)
+    // Strictly separated Emoji categories vs Symbol categories (with dynamic Recent Emojis & paired brackets!)
     val emojiTabs = remember { listOf("常用", "情绪", "手势", "生活", "颜文字") }
-    val emojiItems = remember {
+    val defaultCommonEmojis = remember {
         listOf(
-            listOf(
-                "😀", "😂", "🥹", "😍", "🤔", "😎", "🥳", "😭", "😅", "🤣",
-                "👍", "🙏", "❤️", "🔥", "✨", "🎉", "👌", "🤝", "💪", "👀",
-                "😊", "😁", "😉", "😌", "🥰", "🤩", "😴", "🤯",
-            ),
+            "😀", "😂", "🥹", "😍", "🤔", "😎", "🥳", "😭", "😅", "🤣",
+            "👍", "🙏", "❤️", "🔥", "✨", "🎉", "👌", "🤝", "💪", "👀",
+            "😊", "😁", "😉", "😌", "🥰", "🤩", "😴", "🤯",
+        )
+    }
+    val mergedCommonEmojis = remember(recentEmojis) {
+        (recentEmojis + defaultCommonEmojis).distinct().take(28)
+    }
+    val emojiItems = remember(mergedCommonEmojis) {
+        listOf(
+            mergedCommonEmojis,
             listOf(
                 "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🤣", "🥲", "😊",
                 "😇", "🙂", "🙃", "😉", "😍", "🥰", "😘", "😋", "😜", "🤪",
@@ -189,7 +286,7 @@ fun EmojiAndSymbolsPanel(
         )
     }
 
-    val symbolTabs = remember { listOf("中文", "英文", "括号", "数理", "箭头序号") }
+    val symbolTabs = remember { listOf("中文", "英文", "成对括号", "数理", "箭头序号") }
     val symbolItems = remember {
         listOf(
             listOf(
@@ -203,9 +300,9 @@ fun EmojiAndSymbolsPanel(
                 "+", "=", "~", "`", "<", ">",
             ),
             listOf(
-                "（", "）", "【", "】", "《", "》", "「", "」", "『", "』",
-                "“", "”", "‘", "’", "〔", "〕", "〈", "〉", "(", ")",
-                "[", "]", "{", "}", "<", ">",
+                "（）", "“”", "《》", "【】", "「」", "『』", "‘’", "()", "[]", "{}",
+                "（", "）", "【", "】", "《", "》", "「", "」", "“", "”",
+                "(", ")", "[", "]", "{", "}", "<", ">",
             ),
             listOf(
                 "+", "-", "×", "÷", "=", "≠", "≈", "≤", "≥", "±",
@@ -291,7 +388,11 @@ fun EmojiAndSymbolsPanel(
                         .clip(RoundedCornerShape(6.dp))
                         .background(palette.keyBackground)
                         .clickable {
-                            onAction(KeyboardAction.CommitDirect(item))
+                            if (!startOnSymbols && !isKaomoji) {
+                                onAction(KeyboardAction.EmojiSelected(item))
+                            } else {
+                                onAction(KeyboardAction.CommitDirect(item))
+                            }
                             if (autoReturnAfterSymbol && !keepPanelLocked) {
                                 onAction(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
                             }

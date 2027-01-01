@@ -265,6 +265,14 @@ class FallbackOfflineEngineTest {
             assertEquals("nihao", t9CloudPy)
             val (t9Ctx, _) = engine.decode("949268664", InputSchema.PINYIN_T9, prevContext = "老叟")
             assertTrue("T9 with context 老叟 -> 戏顽童, got: ${t9Ctx.take(5).map { it.text }}", t9Ctx.take(5).any { it.text == "戏顽童" })
+
+            // 13. v2.3.0 English frequency-ranked completion, typo autocorrect & capitalization preservation
+            val (enTypo1, _) = engine.decode("teh", InputSchema.ENGLISH_CODING)
+            assertEquals("the", enTypo1.first().text)
+            val (enTypo2, _) = engine.decode("Recieve", InputSchema.ENGLISH_CODING)
+            assertEquals("Receive", enTypo2.first().text)
+            val (enSwap, _) = engine.decode("helo", InputSchema.ENGLISH_CODING)
+            assertEquals("hello", enSwap.first().text)
         } finally {
             tempDir.deleteRecursively()
         }

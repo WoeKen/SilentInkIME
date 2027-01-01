@@ -1,6 +1,7 @@
 package io.silentink.ime
 
 import android.app.Application
+import io.silentink.ime.assistant.CloudAssistantClient
 import io.silentink.ime.glide.GlideDecoder
 import io.silentink.ime.handwriting.OfflineHandwritingEngine
 import io.silentink.ime.privacy.EncryptedVault
@@ -34,6 +35,9 @@ class SilentInkApplication : Application() {
     /** Lazily created ONLY when MainActivity opens; never touched by SilentInkImeService. */
     val updateManager: UpdateSessionManager by lazy { UpdateSessionManager(applicationContext) }
     val dictSyncManager: DictSyncSessionManager by lazy { DictSyncSessionManager(rimeEngine) }
+
+    /** Lazily created ONLY when the user explicitly taps the Translate / AI Rewrite panel. */
+    val assistantClient: CloudAssistantClient by lazy { CloudAssistantClient() }
 
     override fun onCreate() {
         super.onCreate()

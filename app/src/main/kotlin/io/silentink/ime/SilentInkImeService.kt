@@ -40,6 +40,8 @@ import io.silentink.ime.privacy.OtpSuggestion
 import io.silentink.ime.rime.InlineMathEvaluator
 import io.silentink.ime.rime.InputSchema
 import io.silentink.ime.rime.MathSuggestion
+import io.silentink.ime.ui.AssistantTask
+import io.silentink.ime.ui.AssistantUiState
 import io.silentink.ime.ui.EditCommand
 import io.silentink.ime.ui.KeyboardAction
 import io.silentink.ime.ui.KeyboardPanel
@@ -97,16 +99,21 @@ class SilentInkImeService :
     private val selectingMode = MutableStateFlow(false)
     private val handwritingCandidates = MutableStateFlow<List<String>>(emptyList())
     private val handwritingCloudFetching = MutableStateFlow(false)
+    private val assistantState = MutableStateFlow(AssistantUiState())
     private val toolbarNotice = MutableStateFlow<String?>(null)
     private val undoDeleteBuffer = MutableStateFlow<String?>(null)
     private val otpSuggestion = MutableStateFlow<OtpSuggestion?>(null)
     private val mathSuggestion = MutableStateFlow<MathSuggestion?>(null)
+    private var lastChineseSchema: InputSchema = InputSchema.PINYIN_26
+    private var assistantSourceCharCount: Int = 0
+    private var assistantSourceWasSelection: Boolean = false
     private var lastBurnedOtpCode: String? = null
     private var lastEmptySpaceTimestampMs: Long = 0L
     private var lastSelfEditUptimeMs: Long = 0L
     private var backConsumedOnDown: Boolean = false
     private var noticeJob: Job? = null
     private var handwritingJob: Job? = null
+    private var assistantJob: Job? = null
     private var currentComposeView: ComposeView? = null
     private val actionQueue = Channel<KeyboardAction>(Channel.UNLIMITED)
 
@@ -125,6 +132,8 @@ class SilentInkImeService :
                 app.rimeEngine.clearCloudMemoryCache()
                 app.handwritingEngine.clearCloudMemoryCache()
                 handwritingJob?.cancel()
+                assistantJob?.cancel()
+                assistantState.value = AssistantUiState()
                 handwritingCloudFetching.value = false
                 handwritingCandidates.value = emptyList()
                 undoDeleteBuffer.value = null
@@ -152,6 +161,9 @@ class SilentInkImeService :
         )
 
         val initial = app.settingsStore.settings.value
+        if (initial.activeSchema != InputSchema.ENGLISH_CODING) {
+            lastChineseSchema = initial.activeSchema
+        }
         app.rimeEngine.initializeAsync(
             incognito = initial.privacy.incognitoMode,
             allowLearningWrite = initial.privacy.encryptedLearningEnabled,
@@ -225,6 +237,7 @@ class SilentInkImeService :
                 val voiceState by app.voiceEngine.state.collectAsState()
                 val hwCandidates by handwritingCandidates.collectAsState()
                 val hwCloudFetching by handwritingCloudFetching.collectAsState()
+                val activeAssistant by assistantState.collectAsState()
                 val notice by toolbarNotice.collectAsState()
                 val undoPreview by undoDeleteBuffer.collectAsState()
                 val activeOtp by otpSuggestion.collectAsState()
@@ -245,6 +258,7 @@ class SilentInkImeService :
                     handwritingCandidates = hwCandidates,
                     handwritingCloudActive = settings.privacy.canUseCloudHandwriting(policy),
                     handwritingCloudFetching = hwCloudFetching,
+                    assistantState = activeAssistant,
                     statusNotice = notice,
                     undoDeletePreview = undoPreview,
                     otpSuggestion = activeOtp,
@@ -273,6 +287,7 @@ class SilentInkImeService :
         mathSuggestion.value = null
         lastEmptySpaceTimestampMs = 0L
         inspectOnDemandOtpFromClipboard(settings, policy)
+        refreshEnglishAutoCap()
 
         serviceScope.launch {
             val allowWrite = settings.privacy.canPersistLearning(policy)
@@ -554,7 +569,11 @@ class SilentInkImeService :
                     lastSelfEditUptimeMs = SystemClock.uptimeMillis()
                     currentInputConnection?.commitText(action.text, 1)
                 }
+                if (app.settingsStore.settings.value.ui.pairedPunctuationAutoCenter && action.text in PAIRED_PUNCTUATION) {
+                    sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
+                }
                 refreshMathSuggestion()
+                refreshEnglishAutoCap()
             }
 
             is KeyboardAction.ApplyOtpCode -> {
@@ -754,12 +773,27 @@ class SilentInkImeService :
             }
 
             is KeyboardAction.SelectCandidate -> {
+                val activeSchema = app.rimeEngine.snapshot.value.schema
                 val committed = app.rimeEngine.selectCandidate(action.index)
                 val remaining = app.rimeEngine.snapshot.value.preedit
-                commitAndSyncComposing(committed, remaining)
+                val policy = fieldPolicy.value
+                val autoSpace = if (
+                    activeSchema == InputSchema.ENGLISH_CODING &&
+                    remaining.isEmpty() &&
+                    !committed.isNullOrEmpty() &&
+                    !policy.isUriField &&
+                    !policy.isEmailField &&
+                    !policy.isPasswordField
+                ) {
+                    " "
+                } else {
+                    null
+                }
+                commitAndSyncComposing(committed, remaining, extraText = autoSpace)
                 if (remaining.isEmpty() && activePanel.value == KeyboardPanel.CANDIDATES_EXPANDED) {
                     activePanel.value = KeyboardPanel.KEYBOARD
                 }
+                refreshEnglishAutoCap()
             }
 
             is KeyboardAction.ForgetCandidate -> {
@@ -799,12 +833,78 @@ class SilentInkImeService :
             }
 
             is KeyboardAction.SwitchSchema -> {
+                if (action.schema != InputSchema.ENGLISH_CODING) {
+                    lastChineseSchema = action.schema
+                }
                 app.settingsStore.update { it.copy(activeSchema = action.schema) }
                 app.rimeEngine.switchSchema(action.schema)
+                refreshEnglishAutoCap()
+            }
+
+            is KeyboardAction.ToggleChineseEnglish -> {
+                val current = app.rimeEngine.snapshot.value.schema
+                val next = if (current == InputSchema.ENGLISH_CODING) {
+                    lastChineseSchema
+                } else {
+                    lastChineseSchema = current
+                    InputSchema.ENGLISH_CODING
+                }
+                app.settingsStore.update { it.copy(activeSchema = next) }
+                app.rimeEngine.switchSchema(next)
+                refreshEnglishAutoCap()
             }
 
             is KeyboardAction.SwitchDisplayMode -> {
                 app.settingsStore.update { it.copy(ui = it.ui.copy(displayMode = action.mode)) }
+            }
+
+            is KeyboardAction.UpdateFloatingOffset -> {
+                app.settingsStore.update {
+                    it.copy(
+                        ui = it.ui.copy(
+                            floatingOffsetXDp = action.dxDp.coerceIn(-28f, 28f),
+                            floatingOffsetYDp = action.dyDp.coerceIn(-120f, 0f),
+                        ),
+                    )
+                }
+            }
+
+            is KeyboardAction.ResetFloatingPosition -> {
+                app.settingsStore.update {
+                    it.copy(ui = it.ui.copy(floatingOffsetXDp = 0f, floatingOffsetYDp = 0f))
+                }
+            }
+
+            is KeyboardAction.EmojiSelected -> {
+                lastSelfEditUptimeMs = SystemClock.uptimeMillis()
+                currentInputConnection?.commitText(action.emoji, 1)
+                val privacy = app.settingsStore.settings.value.privacy
+                val policy = fieldPolicy.value
+                if (!privacy.incognitoMode && !policy.forceIncognito && !policy.isHighSensitivityApp && !policy.isPasswordField) {
+                    app.settingsStore.update { s ->
+                        val updated = (listOf(action.emoji) + s.ui.recentEmojis).distinct().take(24)
+                        s.copy(ui = s.ui.copy(recentEmojis = updated))
+                    }
+                }
+            }
+
+            is KeyboardAction.AssistantLoadFromEditor -> {
+                loadAssistantSourceFromEditor()
+            }
+
+            is KeyboardAction.AssistantClear -> {
+                assistantJob?.cancel()
+                assistantState.value = AssistantUiState(
+                    hasAiKey = app.settingsStore.settings.value.privacy.aiConfig.apiKey.isNotBlank(),
+                )
+            }
+
+            is KeyboardAction.RunAssistant -> {
+                runAssistantTask(action.task, action.sourceText)
+            }
+
+            is KeyboardAction.AssistantApplyResult -> {
+                applyAssistantResult(action.text, action.replaceSource)
             }
 
             is KeyboardAction.OpenPanel -> {
@@ -826,6 +926,11 @@ class SilentInkImeService :
                 }
                 if (action.panel == KeyboardPanel.NUMBER_PAD) {
                     refreshMathSuggestion()
+                }
+                if (action.panel == KeyboardPanel.TRANSLATE_AI) {
+                    loadAssistantSourceFromEditor()
+                } else {
+                    assistantJob?.cancel()
                 }
                 activePanel.value = action.panel
                 if (action.panel == KeyboardPanel.VOICE) {
@@ -886,6 +991,8 @@ class SilentInkImeService :
                 app.voiceEngine.cancelAndShred()
                 app.handwritingEngine.clearCloudMemoryCache()
                 handwritingJob?.cancel()
+                assistantJob?.cancel()
+                assistantState.value = AssistantUiState()
                 handwritingCloudFetching.value = false
                 handwritingCandidates.value = emptyList()
                 undoDeleteBuffer.value = null
@@ -1028,6 +1135,137 @@ class SilentInkImeService :
         ic.sendKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_UP, keyCode, 0, metaState))
     }
 
+    private fun refreshEnglishAutoCap() {
+        val settings = app.settingsStore.settings.value
+        val policy = fieldPolicy.value
+        if (!settings.ui.autoCapitalizeEnglish ||
+            app.rimeEngine.snapshot.value.schema != InputSchema.ENGLISH_CODING ||
+            policy.isPasswordField ||
+            policy.isUriField ||
+            policy.isEmailField
+        ) {
+            return
+        }
+        if (shiftState.value == ShiftState.CAPS_LOCK) return
+        val before = currentInputConnection?.getTextBeforeCursor(4, 0)?.toString().orEmpty()
+        val atSentenceStart = before.isEmpty() ||
+            before.endsWith("\n") ||
+            before.endsWith(". ") ||
+            before.endsWith("? ") ||
+            before.endsWith("! ")
+        shiftState.value = if (atSentenceStart) ShiftState.UPPER_ONCE else ShiftState.LOWER
+    }
+
+    private fun loadAssistantSourceFromEditor() {
+        val settings = app.settingsStore.settings.value
+        val policy = fieldPolicy.value
+        val hasKey = settings.privacy.aiConfig.apiKey.isNotBlank()
+        if (!settings.privacy.canUseExplicitAssistant(policy)) {
+            assistantSourceCharCount = 0
+            assistantSourceWasSelection = false
+            assistantState.value = AssistantUiState(blockedByPassword = true, hasAiKey = hasKey)
+            return
+        }
+        val ic = currentInputConnection
+        val selected = ic?.getSelectedText(0)?.toString()?.trim().orEmpty()
+        val source: String
+        if (selected.isNotEmpty()) {
+            source = selected.take(600)
+            assistantSourceCharCount = selected.length
+            assistantSourceWasSelection = true
+        } else {
+            val before = ic?.getTextBeforeCursor(240, 0)?.toString().orEmpty()
+            val lastLine = before.substringAfterLast('\n')
+            source = lastLine.trim().take(600)
+            assistantSourceCharCount = lastLine.length
+            assistantSourceWasSelection = false
+        }
+        val hasCjk = source.any { it.code in 0x4E00..0x9FFF }
+        val defaultTask = if (hasCjk || source.isEmpty()) AssistantTask.ZH_TO_EN else AssistantTask.EN_TO_ZH
+        assistantState.value = AssistantUiState(
+            sourceText = source,
+            activeTask = defaultTask,
+            hasAiKey = hasKey,
+        )
+    }
+
+    private fun runAssistantTask(task: AssistantTask, providedSource: String) {
+        val settings = app.settingsStore.settings.value
+        val policy = fieldPolicy.value
+        if (!settings.privacy.canUseExplicitAssistant(policy)) {
+            assistantState.value = AssistantUiState(blockedByPassword = true)
+            return
+        }
+        val source = providedSource.trim()
+        if (source.isEmpty()) {
+            loadAssistantSourceFromEditor()
+            val refreshed = assistantState.value.sourceText.trim()
+            if (refreshed.isEmpty()) {
+                assistantState.value = assistantState.value.copy(
+                    activeTask = task,
+                    errorMessage = "输入框暂无可处理文字，请先输入或选中内容",
+                )
+                return
+            }
+        }
+        val effectiveSource = assistantState.value.sourceText.ifBlank { source }
+        assistantJob?.cancel()
+        assistantState.value = assistantState.value.copy(
+            sourceText = effectiveSource,
+            activeTask = task,
+            isLoading = true,
+            errorMessage = null,
+        )
+        assistantJob = serviceScope.launch {
+            val result = app.assistantClient.execute(
+                task = task,
+                rawText = effectiveSource,
+                aiConfig = settings.privacy.aiConfig,
+            )
+            result.onSuccess { res ->
+                assistantState.value = assistantState.value.copy(
+                    isLoading = false,
+                    resultText = res.output,
+                    statusNote = res.engineLabel,
+                    errorMessage = null,
+                )
+            }.onFailure { err ->
+                assistantState.value = assistantState.value.copy(
+                    isLoading = false,
+                    errorMessage = err.message ?: "处理失败，请重试",
+                )
+            }
+        }
+    }
+
+    private fun applyAssistantResult(text: String, replaceSource: Boolean) {
+        val ic = currentInputConnection ?: return
+        lastSelfEditUptimeMs = SystemClock.uptimeMillis()
+        ic.beginBatchEdit()
+        try {
+            if (replaceSource) {
+                if (assistantSourceWasSelection) {
+                    ic.commitText(text, 1)
+                } else {
+                    if (assistantSourceCharCount > 0) {
+                        ic.deleteSurroundingText(assistantSourceCharCount, 0)
+                    }
+                    ic.commitText(text, 1)
+                }
+            } else {
+                ic.commitText(" $text", 1)
+            }
+        } finally {
+            ic.endBatchEdit()
+        }
+        assistantSourceCharCount = 0
+        assistantSourceWasSelection = false
+        assistantState.value = AssistantUiState(
+            hasAiKey = app.settingsStore.settings.value.privacy.aiConfig.apiKey.isNotBlank(),
+        )
+        activePanel.value = KeyboardPanel.KEYBOARD
+    }
+
     private fun dismissToolbarNotice() {
         noticeJob?.cancel()
         toolbarNotice.value = null
@@ -1044,5 +1282,6 @@ class SilentInkImeService :
 
     companion object {
         private val AUTO_COMMIT_PUNCTUATION = setOf('，', '。', '？', '！', '；', '：', '、', ',', '.', '?', '!', ';')
+        private val PAIRED_PUNCTUATION = setOf("（）", "“”", "《》", "【】", "「」", "『』", "‘’", "()", "[]", "{}")
     }
 }

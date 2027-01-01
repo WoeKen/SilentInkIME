@@ -28,9 +28,9 @@ import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.OpenWith
-import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tag
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -130,12 +130,12 @@ fun MoreToolsPanel(
             ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SYMBOLS)) }
 
             ToolGridTile(
-                icon = Icons.Rounded.Security,
-                label = if (incognitoActive) "无痕：开" else "无痕：关",
-                accentTint = if (incognitoActive) palette.incognitoBadgeFg else null,
+                icon = Icons.Rounded.Translate,
+                label = "翻译 · AI",
+                accentTint = palette.accentKeyBackground,
                 palette = palette,
                 modifier = Modifier.weight(1f),
-            ) { onAction(KeyboardAction.ToggleIncognito) }
+            ) { onAction(KeyboardAction.OpenPanel(KeyboardPanel.TRANSLATE_AI)) }
 
             ToolGridTile(
                 icon = Icons.Rounded.DeleteForever,

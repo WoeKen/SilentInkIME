@@ -1,9 +1,14 @@
 package io.silentink.ime.ui
 
 import android.content.res.Configuration
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,15 +28,27 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.silentink.ime.privacy.EditorAction
 import io.silentink.ime.rime.EngineSnapshot
 import io.silentink.ime.rime.InputSchema
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private data class T9Cell(val digit: Char, val primary: String, val sub: String)
 
@@ -47,15 +64,21 @@ private val STROKE_ROWS = listOf(
     listOf(T9Cell('1', "，", "符"), T9Cell('2', "。", "符"), T9Cell('3', "？", "符")),
 )
 
-private val DEFAULT_T9_PUNCT = listOf("，", "。", "？", "！", "、", "：", "；", "“”")
+private val DEFAULT_T9_PUNCT = listOf("，", "。", "？", "！", "、", "“”", "（）", "《》", "：", "；")
 
 @Composable
 fun T9NineKeyLayout(
     snapshot: EngineSnapshot,
+    editorAction: EditorAction = EditorAction.ENTER,
     uiConfig: KeyboardUiConfig,
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
+    val density = LocalDensity.current
+    val cursorSlideStepPx = with(density) { 12.dp.toPx() }
+    val deleteSwipePx = with(density) { 36.dp.toPx() }
+    val scope = rememberCoroutineScope()
+
     val isStroke = snapshot.schema == InputSchema.STROKE
     val rows = if (isStroke) STROKE_ROWS else T9_PINYIN_ROWS
     val radius = RoundedCornerShape(uiConfig.keyCornerRadiusDp.dp)
@@ -66,11 +89,11 @@ fun T9NineKeyLayout(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(if (isLandscape) 164.dp else 214.dp)
+            .height(if (isLandscape) 164.dp else 216.dp)
             .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(gapH),
     ) {
-        // Left sidebar: T9 syllable selector when composing, quick punctuation otherwise
+        // Left sidebar: T9 syllable selector when composing, quick punctuation (including paired symbols) otherwise
         LazyColumn(
             modifier = Modifier
                 .weight(0.95f)
@@ -117,7 +140,7 @@ fun T9NineKeyLayout(
             }
         }
 
-        // Center 3x3 T9 grid + bottom bar
+        // Center 3x3 tactile T9 grid + bottom bar
         Column(
             modifier = Modifier
                 .weight(3.15f)
@@ -132,50 +155,27 @@ fun T9NineKeyLayout(
                     horizontalArrangement = Arrangement.spacedBy(gapH),
                 ) {
                     row.forEach { cell ->
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxSize()
-                                .clip(radius)
-                                .background(if (uiConfig.keyElevationShadowEnabled) palette.keyBottomShadow else palette.keyBackground)
-                                .padding(bottom = if (uiConfig.keyElevationShadowEnabled) 1.6.dp else 0.dp)
-                                .clip(radius)
-                                .background(palette.keyBackground)
-                                .then(
-                                    if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
-                                    else if (uiConfig.keyElevationShadowEnabled) Modifier.border(0.5.dp, palette.keyTopHighlight, radius)
-                                    else Modifier,
-                                )
-                                .clickable {
-                                    if (!isStroke && cell.digit == '1') {
-                                        onAction(KeyboardAction.CommitDirect("，"))
-                                    } else if (isStroke && cell.digit in listOf('1', '2', '3')) {
-                                        onAction(KeyboardAction.CommitDirect(cell.primary))
-                                    } else {
-                                        onAction(KeyboardAction.KeyChar(cell.digit))
-                                    }
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(
-                                    text = cell.primary,
-                                    color = palette.keyText,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = cell.sub,
-                                    color = palette.keySubText,
-                                    fontSize = 10.sp,
-                                )
-                            }
-                        }
+                        T9TactileKey(
+                            cell = cell,
+                            uiConfig = uiConfig,
+                            palette = palette,
+                            radius = radius,
+                            modifier = Modifier.weight(1f),
+                            onTap = {
+                                if (!isStroke && cell.digit == '1') {
+                                    onAction(KeyboardAction.CommitDirect("，"))
+                                } else if (isStroke && cell.digit in listOf('1', '2', '3')) {
+                                    onAction(KeyboardAction.CommitDirect(cell.primary))
+                                } else {
+                                    onAction(KeyboardAction.KeyChar(cell.digit))
+                                }
+                            },
+                        )
                     }
                 }
             }
 
-            // Bottom row: ?123 | 空格 | 26键切换
+            // Bottom row: 123 | Spacebar (with cursor slide) | 26键
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -193,17 +193,55 @@ fun T9NineKeyLayout(
                 ) {
                     Text(text = "123", color = palette.keyText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
+
+                var cursorAccum by remember { mutableFloatStateOf(0f) }
+                var isSlidingCursor by remember { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
                         .weight(1.6f)
                         .fillMaxSize()
                         .clip(radius)
-                        .background(palette.keyBackground)
+                        .background(if (uiConfig.keyElevationShadowEnabled && !isSlidingCursor) palette.keyBottomShadow else palette.keyBackground)
+                        .padding(bottom = if (uiConfig.keyElevationShadowEnabled && !isSlidingCursor) 1.6.dp else 0.dp)
+                        .clip(radius)
+                        .background(if (isSlidingCursor) palette.accentKeyBackground.copy(alpha = 0.22f) else palette.keyBackground)
+                        .pointerInput(cursorSlideStepPx) {
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    cursorAccum = 0f
+                                    isSlidingCursor = true
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    cursorAccum += dragAmount
+                                    if (cursorAccum >= cursorSlideStepPx) {
+                                        onAction(KeyboardAction.MoveCursor(1))
+                                        cursorAccum -= cursorSlideStepPx
+                                    } else if (cursorAccum <= -cursorSlideStepPx) {
+                                        onAction(KeyboardAction.MoveCursor(-1))
+                                        cursorAccum += cursorSlideStepPx
+                                    }
+                                },
+                                onDragEnd = {
+                                    cursorAccum = 0f
+                                    isSlidingCursor = false
+                                },
+                                onDragCancel = {
+                                    cursorAccum = 0f
+                                    isSlidingCursor = false
+                                },
+                            )
+                        }
                         .clickable { onAction(KeyboardAction.Space) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text = "空格", color = palette.keySubText, fontSize = 13.sp)
+                    Text(
+                        text = if (isSlidingCursor) "← 光标 →" else "空格",
+                        color = if (isSlidingCursor) palette.accentKeyBackground else palette.keySubText,
+                        fontSize = 13.sp,
+                        fontWeight = if (isSlidingCursor) FontWeight.SemiBold else FontWeight.Normal,
+                    )
                 }
+
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -218,20 +256,55 @@ fun T9NineKeyLayout(
             }
         }
 
-        // Right action column: Backspace | 重输/符号 | 回车
+        // Right action column: Backspace (long-press repeat + left-swipe whole-word delete) | 英 | Dynamic Enter
         Column(
             modifier = Modifier
                 .weight(0.95f)
                 .fillMaxHeight(),
             verticalArrangement = Arrangement.spacedBy(gapV),
         ) {
+            var bsPressed by remember { mutableStateOf(false) }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .clip(radius)
-                    .background(palette.actionKeyBackground)
-                    .clickable { onAction(KeyboardAction.Backspace) },
+                    .background(if (bsPressed) palette.keyPressedBackground else palette.actionKeyBackground)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            bsPressed = true
+                            val startX = down.position.x
+                            var didSwipeDelete = false
+                            var didRepeat = false
+                            val repeatJob = scope.launch {
+                                delay(360L)
+                                didRepeat = true
+                                while (true) {
+                                    onAction(KeyboardAction.Backspace)
+                                    delay(55L)
+                                }
+                            }
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    if (!didSwipeDelete && startX - change.position.x > deleteSwipePx) {
+                                        didSwipeDelete = true
+                                        repeatJob.cancel()
+                                        onAction(KeyboardAction.DeleteWholeWord)
+                                    }
+                                }
+                            } finally {
+                                repeatJob.cancel()
+                                bsPressed = false
+                            }
+                            if (!didSwipeDelete && !didRepeat) {
+                                onAction(KeyboardAction.Backspace)
+                            }
+                        }
+                    },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -241,17 +314,19 @@ fun T9NineKeyLayout(
                     modifier = Modifier.size(20.dp),
                 )
             }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .clip(radius)
                     .background(palette.actionKeyBackground)
-                    .clickable { onAction(KeyboardAction.SwitchSchema(InputSchema.ENGLISH_CODING)) },
+                    .clickable { onAction(KeyboardAction.ToggleChineseEnglish) },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(text = "EN", color = palette.keyText, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text(text = "中/英", color = palette.keyText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -261,13 +336,93 @@ fun T9NineKeyLayout(
                     .clickable { onAction(KeyboardAction.Enter) },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
-                    contentDescription = "回车",
-                    tint = palette.accentKeyText,
-                    modifier = Modifier.size(21.dp),
-                )
+                if (editorAction == EditorAction.ENTER) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
+                        contentDescription = "回车",
+                        tint = palette.accentKeyText,
+                        modifier = Modifier.size(21.dp),
+                    )
+                } else {
+                    Text(
+                        text = editorAction.label,
+                        color = palette.accentKeyText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun T9TactileKey(
+    cell: T9Cell,
+    uiConfig: KeyboardUiConfig,
+    palette: KeyboardPalette,
+    radius: RoundedCornerShape,
+    modifier: Modifier = Modifier,
+    onTap: () -> Unit,
+) {
+    var pressed by remember { mutableStateOf(false) }
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 1200f),
+        label = "t9KeyPressScale",
+    )
+    val elev = uiConfig.keyElevationShadowEnabled && !pressed
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .clip(radius)
+            .background(if (elev) palette.keyBottomShadow else palette.keyBackground)
+            .padding(bottom = if (elev) 1.6.dp else 0.dp)
+            .clip(radius)
+            .background(if (pressed) palette.keyPressedBackground else palette.keyBackground)
+            .then(
+                if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
+                else if (elev) Modifier.border(0.5.dp, palette.keyTopHighlight, radius)
+                else Modifier,
+            )
+            .pointerInput(cell.digit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    pressed = true
+                    var upInside = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                upInside = true
+                                break
+                            }
+                        }
+                    } finally {
+                        pressed = false
+                    }
+                    if (upInside) onTap()
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = cell.primary,
+                color = palette.keyText,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = cell.sub,
+                color = palette.keySubText,
+                fontSize = 10.sp,
+            )
         }
     }
 }

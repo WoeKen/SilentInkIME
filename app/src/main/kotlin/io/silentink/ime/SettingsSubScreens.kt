@@ -56,6 +56,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.silentink.ime.privacy.CloudAiConfig
 import io.silentink.ime.privacy.CloudProvider
 import io.silentink.ime.privacy.CloudVoiceConfig
 import io.silentink.ime.privacy.PrivacyAuditReport
@@ -440,10 +441,22 @@ internal fun AppearanceSubScreen(
         CleanSwitchRow("顶部独立数字行", "在 26 键最上方常驻一排 1–0 数字", settings.ui.showNumberRow) { v ->
             onUpdateUi { it.copy(showNumberRow = v) }
         }
+        CleanInsetDivider()
+        CleanSwitchRow("英文模式显示程序员符号行", "关闭时切中/英保持等高不跳动；开启则顶栏附带 { } [ ] 等代码符号", settings.ui.showCodingExtraRow) { v ->
+            onUpdateUi { it.copy(showCodingExtraRow = v) }
+        }
     }
 
     SectionLabel("打字效率与小智能")
     GroupedSurface {
+        CleanSwitchRow("英文句首自动大写", "英文模式下句首自动首字母大写，选词自动补空格", settings.ui.autoCapitalizeEnglish) { v ->
+            onUpdateUi { it.copy(autoCapitalizeEnglish = v) }
+        }
+        CleanInsetDivider()
+        CleanSwitchRow("成对括号引号光标居中", "点击 （）、“”、《》 等成对符号后光标自动落入中间", settings.ui.pairedPunctuationAutoCenter) { v ->
+            onUpdateUi { it.copy(pairedPunctuationAutoCenter = v) }
+        }
+        CleanInsetDivider()
         CleanSwitchRow("验证码一键填入并即焚", "聚焦输入框时本机识别剪贴板验证码，点击后立即焚毁", settings.ui.smartOtpBannerEnabled) { v ->
             onUpdateUi { it.copy(smartOtpBannerEnabled = v) }
         }
@@ -622,6 +635,10 @@ private fun ThemeSwatchCard(
         ThemePreset.INK_SLATE -> Quad(Color(0xFF141920), Color(0xFF25303D), Color(0xFF34D399), "静墨青灰")
         ThemePreset.CLASSIC_DARK -> Quad(Color(0xFF1B1C1F), Color(0xFF32353C), Color(0xFF60A5FA), "经典暗墨")
         ThemePreset.CLASSIC_LIGHT -> Quad(Color(0xFFE7ECF2), Color(0xFFFFFFFF), Color(0xFF2563EB), "经典素白")
+        ThemePreset.MORANDI_MIST -> Quad(Color(0xFFE3EAF0), Color(0xFFF9FBFD), Color(0xFF4A6FA5), "莫兰迪雾蓝")
+        ThemePreset.PAPER_CREAM -> Quad(Color(0xFFEFEAE0), Color(0xFFFCF9F2), Color(0xFF8C5E3C), "护眼米纸")
+        ThemePreset.SAKURA_INK -> Quad(Color(0xFF1F1A1E), Color(0xFF362D34), Color(0xFFD97C93), "樱花粉墨")
+        ThemePreset.DEEP_OCEAN -> Quad(Color(0xFF0A1424), Color(0xFF182A46), Color(0xFF22A6B3), "深海极夜")
     }
 
     Column(
@@ -1016,6 +1033,7 @@ internal fun OfflineEnginesSubScreen(
     settings: AppSettings,
     loadedWordCount: Int,
     onUpdateVoiceConfig: ((CloudVoiceConfig) -> CloudVoiceConfig) -> Unit,
+    onUpdateAiConfig: ((CloudAiConfig) -> CloudAiConfig) -> Unit,
     onRequestMic: () -> Unit,
 ) {
     var voiceStatus by remember { mutableStateOf(VoiceModelStatus(false, false, false, "检查中…", 0L)) }
@@ -1145,6 +1163,84 @@ internal fun OfflineEnginesSubScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("加密保存云端语音配置") }
             }
+        }
+    }
+
+    val ac = settings.privacy.aiConfig
+    var aiEndpointInput by remember(ac.apiEndpoint) { mutableStateOf(ac.apiEndpoint) }
+    var aiModelInput by remember(ac.modelName) { mutableStateOf(ac.modelName) }
+    var aiKeyInput by remember(ac.apiKey) { mutableStateOf(ac.apiKey) }
+
+    SectionLabel("键盘内置翻译与 AI 润色（自带 Key · 零厂商监控）")
+    GroupedSurface {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = "中英实时互译默认免配置直连可用；下方填入自己的 API Key 即可解锁「AI 润色 / 精简 / 正式书面」改写。仅在主动点按时触发，密码框强制禁用，密钥 AES-256 加密存本机。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        aiEndpointInput = "https://api.siliconflow.cn/v1/chat/completions"
+                        aiModelInput = "Qwen/Qwen2.5-7B-Instruct"
+                        onUpdateAiConfig {
+                            it.copy(apiEndpoint = aiEndpointInput, modelName = aiModelInput)
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) { Text("硅基流动（免费）", fontSize = 11.sp) }
+                OutlinedButton(
+                    onClick = {
+                        aiEndpointInput = "https://api.deepseek.com/v1/chat/completions"
+                        aiModelInput = "deepseek-chat"
+                        onUpdateAiConfig {
+                            it.copy(apiEndpoint = aiEndpointInput, modelName = aiModelInput)
+                        }
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) { Text("DeepSeek", fontSize = 11.sp) }
+            }
+            OutlinedTextField(
+                value = aiEndpointInput,
+                onValueChange = { aiEndpointInput = it },
+                label = { Text("OpenAI 兼容 HTTPS 接口") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = aiModelInput,
+                onValueChange = { aiModelInput = it },
+                label = { Text("模型名称") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = aiKeyInput,
+                onValueChange = { aiKeyInput = it },
+                label = { Text("API Key（留空则仅使用免配置中英互译）") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FilledTonalButton(
+                onClick = {
+                    onUpdateAiConfig {
+                        it.copy(
+                            apiEndpoint = aiEndpointInput.trim(),
+                            modelName = aiModelInput.trim(),
+                            apiKey = aiKeyInput.trim(),
+                        )
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("加密保存 AI 润色配置") }
         }
     }
 

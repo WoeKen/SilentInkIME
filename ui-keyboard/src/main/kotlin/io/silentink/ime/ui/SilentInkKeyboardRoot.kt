@@ -17,21 +17,31 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowLeft
 import androidx.compose.material.icons.rounded.KeyboardDoubleArrowRight
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,9 +50,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import io.silentink.ime.privacy.ClipboardEntry
 import io.silentink.ime.privacy.FieldPrivacyPolicy
 import io.silentink.ime.privacy.OtpSuggestion
@@ -67,6 +82,7 @@ fun SilentInkKeyboardRoot(
     handwritingCandidates: List<String>,
     handwritingCloudActive: Boolean = false,
     handwritingCloudFetching: Boolean = false,
+    assistantState: AssistantUiState = AssistantUiState(),
     statusNotice: String?,
     undoDeletePreview: String? = null,
     otpSuggestion: OtpSuggestion? = null,
@@ -106,13 +122,24 @@ fun SilentInkKeyboardRoot(
         onAction(action)
     }
 
+    val density = LocalDensity.current
+    var dragOffsetXDp by remember(uiConfig.floatingOffsetXDp) { mutableFloatStateOf(uiConfig.floatingOffsetXDp) }
+    var dragOffsetYDp by remember(uiConfig.floatingOffsetYDp) { mutableFloatStateOf(uiConfig.floatingOffsetYDp) }
+
     val containerModifier = when (uiConfig.displayMode) {
         KeyboardDisplayMode.FLOATING -> Modifier
-            .fillMaxWidth(0.92f)
+            .padding(bottom = (-dragOffsetYDp).coerceIn(0f, 120f).dp)
+            .offset {
+                IntOffset(
+                    x = with(density) { dragOffsetXDp.dp.roundToPx() },
+                    y = 0,
+                )
+            }
+            .fillMaxWidth(0.88f)
             .navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .border(1.dp, palette.keyBorder, RoundedCornerShape(16.dp))
+            .padding(horizontal = 8.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .border(1.dp, palette.keyBorder, RoundedCornerShape(18.dp))
             .background(palette.background)
 
         else -> Modifier
@@ -139,6 +166,7 @@ fun SilentInkKeyboardRoot(
                 OneHandedToggleRail(
                     alignRight = true,
                     palette = palette,
+                    onMirrorFlip = { dispatchWithFeedback(KeyboardAction.SwitchDisplayMode(KeyboardDisplayMode.ONE_HANDED_LEFT)) },
                     onRestore = { dispatchWithFeedback(KeyboardAction.SwitchDisplayMode(KeyboardDisplayMode.STANDARD)) },
                 )
             }
@@ -209,6 +237,7 @@ fun SilentInkKeyboardRoot(
 
                             KeyboardPanel.CLIPBOARD -> ClipboardPanel(
                                 entries = clipboardEntries,
+                                customPhrases = uiConfig.customPhrases,
                                 burnAfterPaste = clipboardBurnAfterPaste,
                                 palette = palette,
                                 onAction = dispatchWithFeedback,
@@ -217,6 +246,7 @@ fun SilentInkKeyboardRoot(
                             KeyboardPanel.EMOJI -> EmojiAndSymbolsPanel(
                                 startOnSymbols = false,
                                 autoReturnAfterSymbol = uiConfig.autoReturnAfterSymbol,
+                                recentEmojis = uiConfig.recentEmojis,
                                 palette = palette,
                                 onAction = dispatchWithFeedback,
                             )
@@ -224,6 +254,7 @@ fun SilentInkKeyboardRoot(
                             KeyboardPanel.SYMBOLS -> EmojiAndSymbolsPanel(
                                 startOnSymbols = true,
                                 autoReturnAfterSymbol = uiConfig.autoReturnAfterSymbol,
+                                recentEmojis = uiConfig.recentEmojis,
                                 palette = palette,
                                 onAction = dispatchWithFeedback,
                             )
@@ -248,6 +279,12 @@ fun SilentInkKeyboardRoot(
                                 onAction = dispatchWithFeedback,
                             )
 
+                            KeyboardPanel.TRANSLATE_AI -> TranslateAndAiPanel(
+                                state = assistantState,
+                                palette = palette,
+                                onAction = dispatchWithFeedback,
+                            )
+
                             KeyboardPanel.SCHEMA_PICKER -> SchemaAndModePickerPanel(
                                 currentSchema = snapshot.schema,
                                 currentMode = uiConfig.displayMode,
@@ -267,6 +304,7 @@ fun SilentInkKeyboardRoot(
                                 when (snapshot.schema.layoutType) {
                                     LayoutFamily.T9_9KEY -> T9NineKeyLayout(
                                         snapshot = snapshot,
+                                        editorAction = fieldPolicy.editorAction,
                                         uiConfig = uiConfig,
                                         palette = palette,
                                         onAction = dispatchWithFeedback,
@@ -289,12 +327,65 @@ fun SilentInkKeyboardRoot(
                         }
                     }
                 }
+                if (uiConfig.displayMode == KeyboardDisplayMode.FLOATING) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                            .background(palette.toolbarBackground)
+                            .pointerInput(Unit) {
+                                detectDragGestures(
+                                    onDragEnd = {
+                                        onAction(
+                                            KeyboardAction.UpdateFloatingOffset(
+                                                dxDp = dragOffsetXDp,
+                                                dyDp = dragOffsetYDp,
+                                            ),
+                                        )
+                                    },
+                                ) { change, dragAmount ->
+                                    change.consume()
+                                    val dx = with(density) { dragAmount.x.toDp().value }
+                                    val dy = with(density) { dragAmount.y.toDp().value }
+                                    dragOffsetXDp = (dragOffsetXDp + dx).coerceIn(-28f, 28f)
+                                    dragOffsetYDp = (dragOffsetYDp + dy).coerceIn(-120f, 0f)
+                                }
+                            }
+                            .padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "按住拖动位置",
+                            color = palette.keySubText,
+                            fontSize = 10.sp,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.DragHandle,
+                            contentDescription = "拖动悬浮键盘",
+                            tint = palette.keySubText,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "还原全宽",
+                            color = palette.accentKeyBackground,
+                            fontSize = 10.5.sp,
+                            modifier = Modifier.clickable {
+                                dragOffsetXDp = 0f
+                                dragOffsetYDp = 0f
+                                dispatchWithFeedback(KeyboardAction.ResetFloatingPosition)
+                                dispatchWithFeedback(KeyboardAction.SwitchDisplayMode(KeyboardDisplayMode.STANDARD))
+                            },
+                        )
+                    }
+                }
             }
 
             if (uiConfig.displayMode == KeyboardDisplayMode.ONE_HANDED_LEFT) {
                 OneHandedToggleRail(
                     alignRight = false,
                     palette = palette,
+                    onMirrorFlip = { dispatchWithFeedback(KeyboardAction.SwitchDisplayMode(KeyboardDisplayMode.ONE_HANDED_RIGHT)) },
                     onRestore = { dispatchWithFeedback(KeyboardAction.SwitchDisplayMode(KeyboardDisplayMode.STANDARD)) },
                 )
             }
@@ -342,20 +433,46 @@ private fun performDistinctHaptic(
 private fun OneHandedToggleRail(
     alignRight: Boolean,
     palette: KeyboardPalette,
+    onMirrorFlip: () -> Unit,
     onRestore: () -> Unit,
 ) {
-    Box(
+    Column(
         modifier = Modifier
-            .width(42.dp)
-            .clickable(onClick = onRestore)
-            .padding(vertical = 24.dp),
-        contentAlignment = Alignment.Center,
+            .width(44.dp)
+            .padding(vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Icon(
-            imageVector = if (alignRight) Icons.Rounded.KeyboardDoubleArrowLeft
-            else Icons.Rounded.KeyboardDoubleArrowRight,
-            contentDescription = "恢复全宽",
-            tint = palette.keySubText,
-        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.actionKeyBackground)
+                .clickable(onClick = onMirrorFlip),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.SwapHoriz,
+                contentDescription = "左右镜像切换",
+                tint = palette.accentKeyBackground,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.actionKeyBackground)
+                .clickable(onClick = onRestore),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (alignRight) Icons.Rounded.KeyboardDoubleArrowLeft
+                else Icons.Rounded.KeyboardDoubleArrowRight,
+                contentDescription = "恢复全宽",
+                tint = palette.keySubText,
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }

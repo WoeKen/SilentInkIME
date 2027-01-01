@@ -13,6 +13,7 @@ enum class KeyboardPanel {
     TEXT_EDIT,
     VOICE,
     HANDWRITING,
+    TRANSLATE_AI,
     SCHEMA_PICKER,
     MORE_TOOLS,
     CANDIDATES_EXPANDED,
@@ -39,6 +40,25 @@ enum class EditCommand {
     TOGGLE_SELECT,
 }
 
+enum class AssistantTask(val label: String) {
+    ZH_TO_EN("中 → 英"),
+    EN_TO_ZH("英 → 中"),
+    AI_POLISH("AI 润色"),
+    AI_CONCISE("AI 精简"),
+    AI_FORMAL("正式书面"),
+}
+
+data class AssistantUiState(
+    val sourceText: String = "",
+    val resultText: String = "",
+    val activeTask: AssistantTask = AssistantTask.ZH_TO_EN,
+    val isLoading: Boolean = false,
+    val statusNote: String = "",
+    val errorMessage: String? = null,
+    val blockedByPassword: Boolean = false,
+    val hasAiKey: Boolean = false,
+)
+
 sealed interface KeyboardAction {
     data class KeyChar(val ch: Char, val altChar: Char? = null) : KeyboardAction
     data class CommitDirect(val text: String) : KeyboardAction
@@ -62,7 +82,15 @@ sealed interface KeyboardAction {
     data object DismissAssociations : KeyboardAction
     data class SelectT9Syllable(val syllable: String) : KeyboardAction
     data class SwitchSchema(val schema: InputSchema) : KeyboardAction
+    data object ToggleChineseEnglish : KeyboardAction
     data class SwitchDisplayMode(val mode: KeyboardDisplayMode) : KeyboardAction
+    data class UpdateFloatingOffset(val dxDp: Float, val dyDp: Float) : KeyboardAction
+    data object ResetFloatingPosition : KeyboardAction
+    data class EmojiSelected(val emoji: String) : KeyboardAction
+    data class RunAssistant(val task: AssistantTask, val sourceText: String) : KeyboardAction
+    data class AssistantApplyResult(val text: String, val replaceSource: Boolean) : KeyboardAction
+    data object AssistantLoadFromEditor : KeyboardAction
+    data object AssistantClear : KeyboardAction
     data class OpenPanel(val panel: KeyboardPanel) : KeyboardAction
     data object ToggleIncognito : KeyboardAction
     data object PanicShred : KeyboardAction

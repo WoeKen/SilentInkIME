@@ -113,6 +113,82 @@ fun rememberKeyboardPalette(
             glideTrail = Color(0xFF60A5FA),
         )
 
+        ThemePreset.MORANDI_MIST -> KeyboardPalette(
+            background = Color(0xFFE3EAF0),
+            toolbarBackground = Color(0xFFEDF2F6),
+            keyBackground = Color(0xFFF9FBFD),
+            keyPressedBackground = Color(0xFFD5E0EA),
+            keyBottomShadow = Color(0xFFB5C3D0),
+            keyTopHighlight = Color(0xE6FFFFFF),
+            actionKeyBackground = Color(0xFFCDD8E2),
+            accentKeyBackground = Color(0xFF4A6FA5),
+            keyText = Color(0xFF22303F),
+            keySubText = Color(0xFF64778B),
+            accentKeyText = Color(0xFFFFFFFF),
+            keyBorder = Color(0xFFC2CFD9),
+            incognitoBadgeBg = Color(0xFFD4E6E2),
+            incognitoBadgeFg = Color(0xFF2B675E),
+            dangerAccent = Color(0xFFC84B4B),
+            glideTrail = Color(0xFF4A6FA5),
+        )
+
+        ThemePreset.PAPER_CREAM -> KeyboardPalette(
+            background = Color(0xFFEFEAE0),
+            toolbarBackground = Color(0xFFF6F2E9),
+            keyBackground = Color(0xFFFCF9F2),
+            keyPressedBackground = Color(0xFFE5DEC9),
+            keyBottomShadow = Color(0xFFC9C0AE),
+            keyTopHighlight = Color(0xF0FFFFFF),
+            actionKeyBackground = Color(0xFFE2DACB),
+            accentKeyBackground = Color(0xFF8C5E3C),
+            keyText = Color(0xFF2C261F),
+            keySubText = Color(0xFF7B7062),
+            accentKeyText = Color(0xFFFFFFFF),
+            keyBorder = Color(0xFFD5CCB9),
+            incognitoBadgeBg = Color(0xFFDFEBDF),
+            incognitoBadgeFg = Color(0xFF34623F),
+            dangerAccent = Color(0xFFB9413A),
+            glideTrail = Color(0xFF8C5E3C),
+        )
+
+        ThemePreset.SAKURA_INK -> KeyboardPalette(
+            background = Color(0xFF1F1A1E),
+            toolbarBackground = Color(0xFF272026),
+            keyBackground = Color(0xFF362D34),
+            keyPressedBackground = Color(0xFF4A3D47),
+            keyBottomShadow = Color(0xFF120E11),
+            keyTopHighlight = Color(0x16FFFFFF),
+            actionKeyBackground = Color(0xFF2B2329),
+            accentKeyBackground = Color(0xFFD97C93),
+            keyText = Color(0xFFF7EEF1),
+            keySubText = Color(0xFFB39EA6),
+            accentKeyText = Color(0xFF1D1316),
+            keyBorder = Color(0xFF493C46),
+            incognitoBadgeBg = Color(0xFF3A2431),
+            incognitoBadgeFg = Color(0xFFF2A7BA),
+            dangerAccent = Color(0xFFFF7A85),
+            glideTrail = Color(0xFFF2A7BA),
+        )
+
+        ThemePreset.DEEP_OCEAN -> KeyboardPalette(
+            background = Color(0xFF0A1424),
+            toolbarBackground = Color(0xFF101D33),
+            keyBackground = Color(0xFF182A46),
+            keyPressedBackground = Color(0xFF243D63),
+            keyBottomShadow = Color(0xFF050B14),
+            keyTopHighlight = Color(0x18FFFFFF),
+            actionKeyBackground = Color(0xFF122139),
+            accentKeyBackground = Color(0xFF22A6B3),
+            keyText = Color(0xFFEBF5FF),
+            keySubText = Color(0xFF7FA0C4),
+            accentKeyText = Color(0xFFFFFFFF),
+            keyBorder = Color(0xFF253E63),
+            incognitoBadgeBg = Color(0xFF0D333D),
+            incognitoBadgeFg = Color(0xFF53E0EB),
+            dangerAccent = Color(0xFFFF6B81),
+            glideTrail = Color(0xFF53E0EB),
+        )
+
         ThemePreset.MATERIAL_YOU -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val scheme = if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)

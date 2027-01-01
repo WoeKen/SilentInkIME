@@ -20,6 +20,13 @@ data class CloudVoiceConfig(
 )
 
 @Serializable
+data class CloudAiConfig(
+    val apiEndpoint: String = "https://api.siliconflow.cn/v1/chat/completions",
+    val apiKey: String = "",
+    val modelName: String = "Qwen/Qwen2.5-7B-Instruct",
+)
+
+@Serializable
 enum class CloudProvider(val displayName: String, val description: String) {
     AUTO("智能优选", "国内直连优先 google.cn，代理环境自动切换 google.com，零审查"),
     GOOGLE_CN("直连极速 (google.cn)", "无需翻墙 ~150ms 直连，零审查"),
@@ -49,6 +56,8 @@ data class PrivacyConfig(
     val cloudProvider: CloudProvider = CloudProvider.AUTO,
     /** Dual-track voice recognition policy (auto-fenced to 100% offline in incognito & 42 isolated apps). */
     val voiceConfig: CloudVoiceConfig = CloudVoiceConfig(),
+    /** Optional BYOK AI assistant config (explicit user tap only; password fields strictly hard-blocked). */
+    val aiConfig: CloudAiConfig = CloudAiConfig(),
     /** Globally apply WindowManager.LayoutParams.FLAG_SECURE to the IME window. */
     val flagSecureAlways: Boolean = false,
     /** Automatically apply FLAG_SECURE while in incognito mode, password fields, or isolated apps. */
@@ -128,6 +137,15 @@ data class PrivacyConfig(
         if (incognitoMode) return false
         if (fieldPolicy.forceIncognito || fieldPolicy.isHighSensitivityApp || fieldPolicy.isPasswordField) return false
         return true
+    }
+
+    /**
+     * Explicit user-initiated Translate / AI Rewrite policy:
+     * NEVER runs passively during typing; allowed only when the user explicitly opens the Translate/AI panel
+     * and taps an action, and ALWAYS strictly hard-blocked inside password fields.
+     */
+    fun canUseExplicitAssistant(fieldPolicy: FieldPrivacyPolicy): Boolean {
+        return !fieldPolicy.isPasswordField
     }
 
     /** Effective FLAG_SECURE decision for the current input window. */

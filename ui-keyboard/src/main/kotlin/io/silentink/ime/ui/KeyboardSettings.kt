@@ -9,6 +9,10 @@ enum class ThemePreset(val displayName: String) {
     CLASSIC_DARK("经典暗墨"),
     CLASSIC_LIGHT("经典素白"),
     INK_SLATE("静墨青灰"),
+    MORANDI_MIST("莫兰迪雾蓝"),
+    PAPER_CREAM("护眼米纸"),
+    SAKURA_INK("樱花粉墨"),
+    DEEP_OCEAN("深海极夜"),
 }
 
 @Serializable
@@ -32,6 +36,7 @@ data class KeyboardUiConfig(
     val keyElevationShadowEnabled: Boolean = true,
     val keyPopupEnabled: Boolean = true,
     val showNumberRow: Boolean = false,
+    val showCodingExtraRow: Boolean = false,
     val hapticFeedbackEnabled: Boolean = true,
     val keyClickSoundEnabled: Boolean = false,
     val glideTypingEnabled: Boolean = true,
@@ -40,6 +45,11 @@ data class KeyboardUiConfig(
     val inlineCalculatorEnabled: Boolean = true,
     val autoReturnAfterSymbol: Boolean = true,
     val doubleSpacePeriodEnabled: Boolean = true,
+    val autoCapitalizeEnglish: Boolean = true,
+    val pairedPunctuationAutoCenter: Boolean = true,
+    val recentEmojis: List<String> = emptyList(),
+    val floatingOffsetXDp: Float = 0f,
+    val floatingOffsetYDp: Float = 0f,
     val customPhrases: Map<String, List<String>> = mapOf(
         "yx" to listOf("example@proton.me"),
         "dz" to listOf("自定义常用短语（仅本地加密存储）"),

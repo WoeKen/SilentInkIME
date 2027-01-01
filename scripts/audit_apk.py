@@ -71,6 +71,7 @@ UPDATER_NETWORK_ALLOWLIST = {
     "CloudPinyinClient.kt",
     "CloudHandwritingClient.kt",
     "CloudVoiceClient.kt",
+    "CloudAssistantClient.kt",
 }
 
 
@@ -128,6 +129,15 @@ def audit_source_tree() -> list[str]:
             errors.append("[CLOUD_HW] CloudHandwritingClient.kt must keep hardcoded Google Input Tools host allowlist")
         if '"pre_context":""' not in chw_text:
             errors.append("[CLOUD_HW] CloudHandwritingClient.kt must enforce empty pre_context (zero text context leakage)")
+
+    # Verify CloudAssistantClient.kt enforces HTTPS-only & explicit zero-config translate allowlist
+    cloud_asst_file = ROOT / "app" / "src" / "main" / "kotlin" / "io" / "silentink" / "ime" / "assistant" / "CloudAssistantClient.kt"
+    if cloud_asst_file.exists():
+        ca_text = cloud_asst_file.read_text(encoding="utf-8", errors="ignore")
+        if "HttpsURLConnection" not in ca_text:
+            errors.append("[CLOUD_ASSISTANT] CloudAssistantClient.kt must enforce HttpsURLConnection")
+        if '"translate.googleapis.com"' not in ca_text or '"api.mymemory.translated.net"' not in ca_text:
+            errors.append("[CLOUD_ASSISTANT] CloudAssistantClient.kt must keep explicit HTTPS translate endpoints")
 
     # Verify CloudVoiceClient.kt enforces HTTPS-only & RAM WAV zero-wipe
     cloud_voice_file = ROOT / "engine-voice" / "src" / "main" / "kotlin" / "io" / "silentink" / "ime" / "voice" / "CloudVoiceClient.kt"

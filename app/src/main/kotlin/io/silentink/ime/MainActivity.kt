@@ -468,6 +468,12 @@ private fun SilentInkCompanionApp(app: SilentInkApplication) {
                         }
                         showToast("语音引擎配置已加密保存")
                     },
+                    onUpdateAiConfig = { updater ->
+                        app.settingsStore.update { s ->
+                            s.copy(privacy = s.privacy.copy(aiConfig = updater(s.privacy.aiConfig)))
+                        }
+                        showToast("AI 润色配置已加密保存")
+                    },
                     onRequestMic = { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                 )
 

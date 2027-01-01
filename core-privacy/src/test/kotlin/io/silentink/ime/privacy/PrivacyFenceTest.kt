@@ -104,5 +104,18 @@ class PrivacyFenceTest {
                 FieldPrivacyPolicy(packageName = "org.telegram.messenger", isHighSensitivityApp = true, forceIncognito = true),
             ),
         )
+
+        // Explicit user-tapped Translate / AI assistant fence verification
+        assertTrue("Explicit assistant allowed in everyday app", dailyCloudConfig.canUseExplicitAssistant(everydayField))
+        assertTrue(
+            "Explicit assistant allowed on user tap in Telegram (while passive cloud stays hard-blocked)",
+            dailyCloudConfig.canUseExplicitAssistant(
+                FieldPrivacyPolicy(packageName = "org.telegram.messenger", isHighSensitivityApp = true, forceIncognito = true),
+            ),
+        )
+        assertFalse(
+            "Explicit assistant MUST be hard-blocked in password field",
+            dailyCloudConfig.canUseExplicitAssistant(everydayField.copy(isPasswordField = true)),
+        )
     }
 }

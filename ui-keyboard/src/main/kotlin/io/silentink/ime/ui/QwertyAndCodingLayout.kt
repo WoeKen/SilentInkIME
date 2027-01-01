@@ -4,9 +4,11 @@ import android.content.res.Configuration
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -27,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.KeyboardCapslock
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -180,6 +181,7 @@ private val CODING_EXTRA_ROW = listOf(
     "Tab", "{", "}", "[", "]", "(", ")", "<", ">", "=", "|", "/", "\\", "`",
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun QwertyAndCodingLayout(
     schema: InputSchema,
@@ -243,7 +245,7 @@ fun QwertyAndCodingLayout(
                 .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(gapV),
         ) {
-            if (isCoding) {
+            if (isCoding && uiConfig.showCodingExtraRow) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -514,28 +516,33 @@ fun QwertyAndCodingLayout(
                     modifier = Modifier.weight(0.95f),
                 ) { onAction(KeyboardAction.CommitDirect(leftPunct)) }
 
+                val inEnglish = schema == InputSchema.ENGLISH_CODING
                 Box(
                     modifier = Modifier
-                        .weight(0.95f)
+                        .weight(1.05f)
                         .fillMaxSize()
                         .clip(radius)
                         .background(palette.actionKeyBackground)
-                        .clickable {
-                            val next = if (schema == InputSchema.ENGLISH_CODING) {
-                                InputSchema.PINYIN_26
-                            } else {
-                                InputSchema.ENGLISH_CODING
-                            }
-                            onAction(KeyboardAction.SwitchSchema(next))
-                        },
+                        .combinedClickable(
+                            onClick = { onAction(KeyboardAction.ToggleChineseEnglish) },
+                            onLongClick = { onAction(KeyboardAction.OpenPanel(KeyboardPanel.SCHEMA_PICKER)) },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Language,
-                        contentDescription = "中英切换",
-                        tint = palette.keyText,
-                        modifier = Modifier.size(19.dp),
-                    )
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(
+                            text = if (inEnglish) "英" else "中",
+                            color = palette.keyText,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = if (inEnglish) "/中" else "/英",
+                            color = palette.keySubText.copy(alpha = 0.72f),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Normal,
+                        )
+                    }
                 }
 
                 var cursorAccum by remember { mutableFloatStateOf(0f) }
