@@ -56,6 +56,7 @@ sealed interface KeyboardAction {
     data class SelectCandidate(val index: Int) : KeyboardAction
     data class ForgetCandidate(val index: Int) : KeyboardAction
     data object ClearComposition : KeyboardAction
+    data object DismissNotice : KeyboardAction
     data class SelectAssociation(val index: Int) : KeyboardAction
     data object DismissAssociations : KeyboardAction
     data class SelectT9Syllable(val syllable: String) : KeyboardAction

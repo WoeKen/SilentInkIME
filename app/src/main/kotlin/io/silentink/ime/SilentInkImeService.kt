@@ -508,6 +508,7 @@ class SilentInkImeService :
         val ic = currentInputConnection
         when (action) {
             is KeyboardAction.KeyChar -> {
+                dismissToolbarNotice()
                 undoDeleteBuffer.value = null
                 mathSuggestion.value = null
                 lastEmptySpaceTimestampMs = 0L
@@ -758,6 +759,10 @@ class SilentInkImeService :
                 }
             }
 
+            is KeyboardAction.DismissNotice -> {
+                dismissToolbarNotice()
+            }
+
             is KeyboardAction.SelectAssociation -> {
                 val committed = app.rimeEngine.selectAssociation(action.index)
                 if (committed != null) {
@@ -785,6 +790,7 @@ class SilentInkImeService :
             }
 
             is KeyboardAction.OpenPanel -> {
+                dismissToolbarNotice()
                 if (action.panel != KeyboardPanel.VOICE) {
                     app.voiceEngine.cancelAndShred()
                 }
@@ -1001,11 +1007,16 @@ class SilentInkImeService :
         ic.sendKeyEvent(KeyEvent(0, 0, KeyEvent.ACTION_UP, keyCode, 0, metaState))
     }
 
+    private fun dismissToolbarNotice() {
+        noticeJob?.cancel()
+        toolbarNotice.value = null
+    }
+
     private fun showToolbarNotice(message: String) {
         noticeJob?.cancel()
         toolbarNotice.value = message
         noticeJob = serviceScope.launch {
-            delay(1_800L)
+            delay(1_400L)
             toolbarNotice.value = null
         }
     }

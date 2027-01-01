@@ -98,6 +98,45 @@ fun KeyboardToolbarAndCandidates(
             contentAlignment = Alignment.Center,
         ) {
             when {
+                statusNotice != null -> {
+                    // Exclusive full-bar notice slot: underlying toolbar buttons are NOT mounted while visible,
+                    // completely eliminating touch click-through; tapping anywhere on the notice dismisses it cleanly.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable { onAction(KeyboardAction.DismissNotice) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.incognitoBadgeBg)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = statusNotice,
+                                color = palette.incognitoBadgeFg,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "关闭提示",
+                                tint = palette.incognitoBadgeFg.copy(alpha = 0.72f),
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                }
+
                 snapshot.preedit.isNotEmpty() && !isPasswordMuted &&
                     (activePanel == KeyboardPanel.KEYBOARD || activePanel == KeyboardPanel.CANDIDATES_EXPANDED) -> {
                     Column(modifier = Modifier.fillMaxSize()) {
@@ -668,28 +707,6 @@ fun KeyboardToolbarAndCandidates(
                     }
                 }
             }
-            }
-
-            // Status notice renders as an in-place overlay inside the fixed 56dp bar (ZERO height shift!)
-            if (statusNotice != null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.incognitoBadgeBg)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = statusNotice,
-                        color = palette.incognitoBadgeFg,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
     }
