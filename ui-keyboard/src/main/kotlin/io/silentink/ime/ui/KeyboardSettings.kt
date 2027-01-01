@@ -39,6 +39,7 @@ data class KeyboardUiConfig(
     val showCodingExtraRow: Boolean = false,
     val hapticFeedbackEnabled: Boolean = true,
     val keyClickSoundEnabled: Boolean = false,
+    val keyClickVolume: Float = 0.55f,
     val glideTypingEnabled: Boolean = true,
     val flickUpSymbolsEnabled: Boolean = true,
     val smartOtpBannerEnabled: Boolean = true,

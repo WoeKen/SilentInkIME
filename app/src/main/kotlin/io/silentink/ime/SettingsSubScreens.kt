@@ -496,8 +496,22 @@ internal fun AppearanceSubScreen(
             onUpdateUi { it.copy(hapticFeedbackEnabled = v) }
         }
         CleanInsetDivider()
-        CleanSwitchRow("按键提示音", null, settings.ui.keyClickSoundEnabled) { v ->
+        CleanSwitchRow("按键提示音", "区分普通键/空格/退格/回车音色，静音/振动模式下自动静音", settings.ui.keyClickSoundEnabled) { v ->
             onUpdateUi { it.copy(keyClickSoundEnabled = v) }
+        }
+        if (settings.ui.keyClickSoundEnabled) {
+            CleanInsetDivider()
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("按键提示音量", style = MaterialTheme.typography.bodyMedium)
+                    Text("${(settings.ui.keyClickVolume * 100).toInt()}%", color = MaterialTheme.colorScheme.primary)
+                }
+                Slider(
+                    value = settings.ui.keyClickVolume,
+                    onValueChange = { v -> onUpdateUi { it.copy(keyClickVolume = v) } },
+                    valueRange = 0.15f..1.0f,
+                )
+            }
         }
     }
 }

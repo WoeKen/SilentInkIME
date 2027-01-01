@@ -1,12 +1,12 @@
 package io.silentink.ime.ui
 
 import android.content.Context
+import android.media.AudioManager
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
-import android.view.SoundEffectConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -113,12 +113,16 @@ fun SilentInkKeyboardRoot(
         }
     }
 
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
+
     val dispatchWithFeedback: (KeyboardAction) -> Unit = { action ->
         if (uiConfig.hapticFeedbackEnabled) {
             performDistinctHaptic(vibrator, view, action)
         }
         if (uiConfig.keyClickSoundEnabled) {
-            view.playSoundEffect(SoundEffectConstants.CLICK)
+            performDistinctKeySound(audioManager, uiConfig.keyClickVolume, action)
         }
         onAction(action)
     }
@@ -428,6 +432,40 @@ private fun performDistinctHaptic(
 
     if (!vibrated) {
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+    }
+}
+
+/**
+ * Plays distinct native Android IME keypress sounds via AudioManager.playSoundEffect(effect, volume).
+ * Works reliably even when global Android "Touch sounds" is turned OFF, while strictly respecting
+ * Silent and Vibrate ringer modes so it never clicks aloud when the phone is muted.
+ */
+private fun performDistinctKeySound(
+    audioManager: AudioManager?,
+    volume: Float,
+    action: KeyboardAction,
+) {
+    val am = audioManager ?: return
+    if (am.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+    val effect = when (action) {
+        is KeyboardAction.Space -> AudioManager.FX_KEYPRESS_SPACEBAR
+        is KeyboardAction.Backspace,
+        is KeyboardAction.DeleteWholeWord,
+        -> AudioManager.FX_KEYPRESS_DELETE
+        is KeyboardAction.Enter -> AudioManager.FX_KEYPRESS_RETURN
+        is KeyboardAction.KeyChar,
+        is KeyboardAction.CommitDirect,
+        is KeyboardAction.SelectCandidate,
+        is KeyboardAction.SelectAssociation,
+        is KeyboardAction.EmojiSelected,
+        -> AudioManager.FX_KEYPRESS_STANDARD
+        is KeyboardAction.MoveCursor,
+        is KeyboardAction.UpdateFloatingOffset,
+        -> return
+        else -> AudioManager.FX_KEY_CLICK
+    }
+    runCatching {
+        am.playSoundEffect(effect, volume.coerceIn(0.1f, 1.0f))
     }
 }
 
