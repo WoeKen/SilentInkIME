@@ -265,7 +265,7 @@ fun EmojiAndSymbolsPanel(
     onAction: (KeyboardAction) -> Unit,
 ) {
     // Strictly separated Emoji categories vs Symbol categories (with dynamic Recent Emojis & paired brackets!)
-    val emojiTabs = remember { listOf("常用", "情绪", "手势", "生活", "颜文字") }
+    val emojiTabs = remember { listOf("常用", "情绪", "手势", "生活", "国旗", "颜文字") }
     val defaultCommonEmojis = remember {
         listOf(
             "😀", "😂", "🥹", "😍", "🤔", "😎", "🥳", "😭", "😅", "🤣",
@@ -295,6 +295,16 @@ fun EmojiAndSymbolsPanel(
                 "☕", "🍵", "🧋", "🍺", "🍜", "🍲", "🍔", "🍕", "🍰", "🍎",
                 "📱", "💻", "⌨️", "🎧", "🎮", "📷", "🚀", "🚗", "✈️", "🏠",
                 "🔒", "🛡️", "⚡", "🌙", "☀️", "🌧️", "📌", "🎯", "✅", "❌",
+            ),
+            listOf(
+                "🇨🇳", "🇭🇰", "🇲🇴", "🇹🇼", "🇺🇸", "🇬🇧", "🇯🇵", "🇰🇷", "🇸🇬", "🇩🇪",
+                "🇫🇷", "🇮🇹", "🇪🇸", "🇨🇦", "🇦🇺", "🇳🇿", "🇷🇺", "🇧🇷", "🇮🇳", "🇲🇾",
+                "🇹🇭", "🇻🇳", "🇮🇩", "🇵🇭", "🇵🇰", "🇦🇪", "🇸🇦", "🇹🇷", "🇮🇱", "🇪🇬",
+                "🇿🇦", "🇳🇬", "🇰🇪", "🇳🇱", "🇧🇪", "🇨🇭", "🇸🇪", "🇳🇴", "🇩🇰", "🇫🇮",
+                "🇮🇪", "🇵🇹", "🇦🇹", "🇵🇱", "🇨🇿", "🇬🇷", "🇺🇦", "🇭🇺", "🇷🇴", "🇮🇸",
+                "🇲🇽", "🇦🇷", "🇨🇱", "🇨🇴", "🇵🇪", "🇻🇪", "🇰🇵", "🇲🇳", "🇰🇿", "🇺🇿",
+                "🇰🇭", "🇱🇦", "🇲🇲", "🇧🇩", "🇱🇰", "🇳🇵", "🇶🇦", "🇰🇼", "🇺🇳", "🇪🇺",
+                "🏁", "🚩", "🎌", "🏴", "🏳️",
             ),
             listOf(
                 "(・ω・)", "(≧▽≦)", "(╯°□°）╯︵ ┻━┻", "¯\\_(ツ)_/¯", "(T_T)",
@@ -391,7 +401,7 @@ fun EmojiAndSymbolsPanel(
         }
 
         Spacer(modifier = Modifier.height(6.dp))
-        val isKaomoji = !startOnSymbols && safeTab == 4
+        val isKaomoji = !startOnSymbols && activeTabs[safeTab] == "颜文字"
         val cols = if (isKaomoji) 3 else 7
         LazyVerticalGrid(
             columns = GridCells.Fixed(cols),
