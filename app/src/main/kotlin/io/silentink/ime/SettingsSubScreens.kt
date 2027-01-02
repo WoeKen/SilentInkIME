@@ -348,10 +348,11 @@ internal fun AppearanceSubScreen(
     settings: AppSettings,
     onUpdateUi: ((KeyboardUiConfig) -> KeyboardUiConfig) -> Unit,
 ) {
-    // Live WYSIWYG Flagship Keyboard Preview (reacts instantly to theme, height, radius, borders, bevel shadow!)
-    SectionLabel("实时所见即所得预览")
+    // Live WYSIWYG Flagship Keyboard Preview (reacts instantly to display mode, schema, theme, height, radius, borders, bevel shadow!)
+    SectionLabel("实时所见即所得预览 · ${settings.ui.displayMode.displayName}")
     LiveKeyboardPreviewCard(
         uiConfig = settings.ui,
+        activeSchema = settings.activeSchema,
         incognitoActive = settings.privacy.incognitoMode,
     )
 
@@ -519,124 +520,263 @@ internal fun AppearanceSubScreen(
 @Composable
 private fun LiveKeyboardPreviewCard(
     uiConfig: KeyboardUiConfig,
+    activeSchema: InputSchema,
     incognitoActive: Boolean,
 ) {
     val palette = rememberKeyboardPalette(uiConfig.themePreset, incognitoActive)
     val radius = RoundedCornerShape(uiConfig.keyCornerRadiusDp.coerceIn(2, 14).dp)
-    val rowHeight = ((uiConfig.keyboardHeightDp - 110) / 5).coerceIn(24, 36).dp
+    val rowHeight = ((uiConfig.keyboardHeightDp - 110) / 5).coerceIn(22, 34).dp
+    val mode = uiConfig.displayMode
+    val isFloating = mode == KeyboardDisplayMode.FLOATING
+    val isOneHandedLeft = mode == KeyboardDisplayMode.ONE_HANDED_LEFT
+    val isOneHandedRight = mode == KeyboardDisplayMode.ONE_HANDED_RIGHT
+    val isSplit = mode == KeyboardDisplayMode.SPLIT
+    val isT9 = activeSchema == InputSchema.PINYIN_T9
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(palette.background)
-            .border(0.8.dp, palette.keyBorder, RoundedCornerShape(18.dp))
-            .padding(horizontal = 6.dp, vertical = 7.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+    val widthFraction = when (mode) {
+        KeyboardDisplayMode.FLOATING -> 0.86f
+        KeyboardDisplayMode.ONE_HANDED_LEFT,
+        KeyboardDisplayMode.ONE_HANDED_RIGHT,
+        -> 0.96f
+        else -> 1f
+    }
+
+    @Composable
+    fun PreviewKeyCap(
+        label: String,
+        modifier: Modifier,
+        height: androidx.compose.ui.unit.Dp = rowHeight,
+        isAction: Boolean = false,
+        isAccent: Boolean = false,
+        fontSize: androidx.compose.ui.unit.TextUnit = 11.sp,
     ) {
-        // Preview candidate bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(palette.toolbarBackground)
-                .padding(horizontal = 8.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        val bg = when {
+            isAccent -> palette.accentKeyBackground
+            isAction -> palette.actionKeyBackground
+            else -> palette.keyBackground
+        }
+        val fg = when {
+            isAccent -> palette.accentKeyText
+            else -> palette.keyText
+        }
+        Box(
+            modifier = modifier
+                .height(height)
+                .clip(radius)
+                .background(if (!isAction && !isAccent && uiConfig.keyElevationShadowEnabled) palette.keyBottomShadow else bg)
+                .padding(bottom = if (!isAction && !isAccent && uiConfig.keyElevationShadowEnabled) 1.5.dp else 0.dp)
+                .clip(radius)
+                .background(bg)
+                .then(
+                    if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
+                    else if (!isAction && !isAccent && uiConfig.keyElevationShadowEnabled) Modifier.border(0.5.dp, palette.keyTopHighlight, radius)
+                    else Modifier,
+                ),
+            contentAlignment = Alignment.Center,
         ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(palette.keyBackground)
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
-            ) {
-                Text("静墨输入法", color = palette.accentKeyBackground, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-            }
-            Text("顺手", color = palette.keyText, fontSize = 11.sp)
-            Text("丝滑", color = palette.keyText.copy(alpha = 0.8f), fontSize = 11.sp)
-            Spacer(modifier = Modifier.weight(1f))
             Text(
-                text = if (incognitoActive) "无痕·纯离线" else "☁ 云增强",
-                color = palette.incognitoBadgeFg,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Medium,
+                text = label,
+                color = fg,
+                fontSize = fontSize,
+                fontWeight = if (isAccent) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
             )
         }
+    }
 
-        if (uiConfig.showNumberRow) {
-            Row(modifier = Modifier.fillMaxWidth().height(20.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                "1234567890".forEach { d ->
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(20.dp)
-                            .clip(radius)
-                            .background(palette.actionKeyBackground),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(d.toString(), color = palette.keyText, fontSize = 10.sp)
-                    }
-                }
-            }
-        }
-
-        listOf("qwertyuiop", "asdfghjkl").forEachIndexed { rowIdx, letters ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(rowHeight)
-                    .padding(horizontal = if (rowIdx == 1) 10.dp else 0.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                letters.forEach { ch ->
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(rowHeight)
-                            .clip(radius)
-                            .background(if (uiConfig.keyElevationShadowEnabled) palette.keyBottomShadow else palette.keyBackground)
-                            .padding(bottom = if (uiConfig.keyElevationShadowEnabled) 1.5.dp else 0.dp)
-                            .clip(radius)
-                            .background(palette.keyBackground)
-                            .then(
-                                if (uiConfig.showKeyBorders) Modifier.border(0.6.dp, palette.keyBorder, radius)
-                                else if (uiConfig.keyElevationShadowEnabled) Modifier.border(0.5.dp, palette.keyTopHighlight, radius)
-                                else Modifier,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(ch.toString(), color = palette.keyText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-            }
-        }
-
-        // Bottom row preview
-        Row(
+    @Composable
+    fun OneHandedPreviewRail(alignRight: Boolean) {
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(rowHeight),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .width(34.dp)
+                .padding(horizontal = 3.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
-                modifier = Modifier.weight(1.2f).height(rowHeight).clip(radius).background(palette.actionKeyBackground),
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.actionKeyBackground),
                 contentAlignment = Alignment.Center,
-            ) { Text("?123", color = palette.keyText, fontSize = 10.sp) }
+            ) {
+                Text(if (alignRight) "◀" else "▶", color = palette.keyText, fontSize = 10.sp)
+            }
             Box(
                 modifier = Modifier
-                    .weight(3.8f)
-                    .height(rowHeight)
-                    .clip(radius)
-                    .background(if (uiConfig.keyElevationShadowEnabled) palette.keyBottomShadow else palette.keyBackground)
-                    .padding(bottom = if (uiConfig.keyElevationShadowEnabled) 1.5.dp else 0.dp)
-                    .clip(radius)
-                    .background(palette.keyBackground),
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.actionKeyBackground),
                 contentAlignment = Alignment.Center,
-            ) { Text("全拼", color = palette.keySubText, fontSize = 10.sp) }
-            Box(
-                modifier = Modifier.weight(1.5f).height(rowHeight).clip(radius).background(palette.accentKeyBackground),
-                contentAlignment = Alignment.Center,
-            ) { Text("完成", color = palette.accentKeyText, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
+            ) {
+                Text("⤢", color = palette.keyText, fontSize = 11.sp)
+            }
+        }
+    }
+
+    // Subtle phone-screen backdrop so One-Handed / Floating / Split geometry is immediately obvious!
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f))
+            .border(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+            .padding(
+                start = if (isOneHandedLeft) 4.dp else if (isFloating) 10.dp else 4.dp,
+                end = if (isOneHandedRight) 4.dp else if (isFloating) 10.dp else 4.dp,
+                top = if (isFloating) 10.dp else 6.dp,
+                bottom = if (isFloating) 16.dp else 4.dp,
+            ),
+        contentAlignment = when (mode) {
+            KeyboardDisplayMode.ONE_HANDED_LEFT -> Alignment.BottomStart
+            KeyboardDisplayMode.ONE_HANDED_RIGHT -> Alignment.BottomEnd
+            KeyboardDisplayMode.FLOATING -> Alignment.Center
+            else -> Alignment.BottomCenter
+        },
+    ) {
+        val keyboardContainerShape = RoundedCornerShape(if (isFloating) 16.dp else 14.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth(widthFraction)
+                .clip(keyboardContainerShape)
+                .background(palette.background)
+                .border(
+                    width = if (isFloating) 1.2.dp else 0.8.dp,
+                    color = if (isFloating) palette.accentKeyBackground.copy(alpha = 0.55f) else palette.keyBorder,
+                    shape = keyboardContainerShape,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isOneHandedRight) {
+                OneHandedPreviewRail(alignRight = true)
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 5.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                // Preview candidate bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(palette.toolbarBackground)
+                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.keyBackground)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text("静墨", color = palette.accentKeyBackground, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Text("顺手", color = palette.keyText, fontSize = 10.5.sp)
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = if (incognitoActive) "无痕" else "☁云",
+                        color = palette.incognitoBadgeFg,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+
+                if (uiConfig.showNumberRow && !isT9) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().height(19.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                    ) {
+                        "12345".forEach { d ->
+                            PreviewKeyCap(d.toString(), Modifier.weight(1f), height = 19.dp, isAction = true, fontSize = 9.5.sp)
+                        }
+                        if (isSplit) Spacer(modifier = Modifier.width(20.dp))
+                        "67890".forEach { d ->
+                            PreviewKeyCap(d.toString(), Modifier.weight(1f), height = 19.dp, isAction = true, fontSize = 9.5.sp)
+                        }
+                    }
+                }
+
+                if (isT9) {
+                    val t9Rows = listOf(
+                        listOf("分词", "ABC", "DEF"),
+                        listOf("GHI", "JKL", "MNO"),
+                        listOf("PQRS", "TUV", "WXYZ"),
+                    )
+                    t9Rows.forEach { row ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth().height(rowHeight),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            row.forEach { label ->
+                                PreviewKeyCap(label, Modifier.weight(1f), fontSize = 10.sp)
+                            }
+                        }
+                    }
+                } else {
+                    val keyRows = listOf("qwertyuiop", "asdfghjkl")
+                    keyRows.forEachIndexed { rowIdx, letters ->
+                        val splitAt = if (rowIdx == 0) 5 else 5
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(rowHeight)
+                                .padding(horizontal = if (rowIdx == 1 && !isSplit) 8.dp else 0.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            letters.substring(0, splitAt).forEach { ch ->
+                                PreviewKeyCap(ch.toString(), Modifier.weight(1f))
+                            }
+                            if (isSplit) {
+                                Spacer(modifier = Modifier.width(20.dp))
+                            }
+                            letters.substring(splitAt).forEach { ch ->
+                                PreviewKeyCap(ch.toString(), Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+
+                // Bottom row preview (splits cleanly in SPLIT mode!)
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(rowHeight),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    PreviewKeyCap("?123", Modifier.weight(1.2f), isAction = true, fontSize = 9.5.sp)
+                    if (isSplit && !isT9) {
+                        PreviewKeyCap("空格", Modifier.weight(1.8f), fontSize = 9.5.sp)
+                        Spacer(modifier = Modifier.width(20.dp))
+                        PreviewKeyCap("空格", Modifier.weight(1.8f), fontSize = 9.5.sp)
+                    } else {
+                        PreviewKeyCap(activeSchema.shortBadge, Modifier.weight(3.6f), fontSize = 9.5.sp)
+                    }
+                    PreviewKeyCap("完成", Modifier.weight(1.4f), isAccent = true, fontSize = 9.5.sp)
+                }
+
+                // Floating drag bar preview (matches real FLOATING keyboard bottom bar!)
+                if (isFloating) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(palette.toolbarBackground)
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("按住拖动位置", color = palette.keySubText, fontSize = 8.5.sp)
+                        Text("═══", color = palette.keySubText, fontSize = 8.5.sp)
+                        Text("还原全宽", color = palette.accentKeyBackground, fontSize = 8.5.sp)
+                    }
+                }
+            }
+
+            if (isOneHandedLeft) {
+                OneHandedPreviewRail(alignRight = false)
+            }
         }
     }
 }
