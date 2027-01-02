@@ -1054,7 +1054,18 @@ internal fun OfflineEnginesSubScreen(
     onUpdateAiConfig: ((CloudAiConfig) -> CloudAiConfig) -> Unit,
     onRequestMic: () -> Unit,
 ) {
-    var voiceStatus by remember { mutableStateOf(VoiceModelStatus(false, false, false, "检查中…", 0L)) }
+    var voiceStatus by remember {
+        mutableStateOf(
+            VoiceModelStatus(
+                isModelBundled = false,
+                isStreamingModel = false,
+                isSherpaRuntimePresent = false,
+                isSystemSpeechAvailable = false,
+                modelName = "检查中…",
+                modelSizeBytes = 0L,
+            ),
+        )
+    }
     var hwStatus by remember { mutableStateOf(HandwritingModelStatus(false, 0)) }
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -1064,11 +1075,12 @@ internal fun OfflineEnginesSubScreen(
     }
 
     val vc = settings.privacy.voiceConfig
+    val ac = settings.privacy.aiConfig
     var endpointInput by remember(vc.apiEndpoint) { mutableStateOf(vc.apiEndpoint) }
     var keyInput by remember(vc.apiKey) { mutableStateOf(vc.apiKey) }
     var modelInput by remember(vc.modelName) { mutableStateOf(vc.modelName) }
 
-    SectionLabel("智能双轨语音引擎（日常联网极速 · 无痕/敏感 App 纯离线）")
+    SectionLabel("智能双轨语音引擎（云端高精度 · 退守纯离线流式）")
     GroupedSurface {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1088,10 +1100,10 @@ internal fun OfflineEnginesSubScreen(
                     ) {
                         Text(
                             text = when (mode) {
-                                VoiceMode.AUTO_SMART -> "智能优选"
+                                VoiceMode.AUTO_SMART -> "智能双轨"
+                                VoiceMode.CLOUD_API -> "云端大模型"
+                                VoiceMode.OFFLINE_ONLY -> "纯离线流式"
                                 VoiceMode.SYSTEM_ONLINE -> "系统流式"
-                                VoiceMode.CLOUD_API -> "云端 API"
-                                VoiceMode.OFFLINE_ONLY -> "纯离线"
                             },
                             color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                             fontSize = 11.sp,
@@ -1108,10 +1120,28 @@ internal fun OfflineEnginesSubScreen(
 
             if (vc.mode == VoiceMode.AUTO_SMART || vc.mode == VoiceMode.CLOUD_API) {
                 Text(
-                    text = "可选配置云端大模型语音（硅基流动国内直连免翻墙 · 免费永久额度，比手机系统识别更准更快；密钥仅 AES-256 加密存本机）",
+                    text = "配置云端大模型语音（硅基流动国内直连免翻墙 · 免费永久额度，支持按住松手 0ms 极速上屏 + 端侧流式实时预览；无痕与 42+ 敏感 App 自动退守纯离线流式）",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (ac.apiKey.isNotBlank() && vc.apiKey.isBlank()) {
+                    FilledTonalButton(
+                        onClick = {
+                            endpointInput = "https://api.siliconflow.cn/v1/audio/transcriptions"
+                            modelInput = "FunAudioLLM/SenseVoiceSmall"
+                            keyInput = ac.apiKey
+                            onUpdateVoiceConfig {
+                                it.copy(
+                                    apiEndpoint = endpointInput,
+                                    modelName = modelInput,
+                                    apiKey = ac.apiKey,
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("检测到 AI 助手已有密钥 · 一键同步到云端语音", fontSize = 12.sp) }
+                }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = {
@@ -1184,7 +1214,6 @@ internal fun OfflineEnginesSubScreen(
         }
     }
 
-    val ac = settings.privacy.aiConfig
     var aiEndpointInput by remember(ac.apiEndpoint) { mutableStateOf(ac.apiEndpoint) }
     var aiModelInput by remember(ac.modelName) { mutableStateOf(ac.modelName) }
     var aiKeyInput by remember(ac.apiKey) { mutableStateOf(ac.apiKey) }
@@ -1272,9 +1301,10 @@ internal fun OfflineEnginesSubScreen(
         )
         CleanInsetDivider()
         AuditDetailRow(
-            "离线语音 (SenseVoice 中文锁定)",
+            if (voiceStatus.isStreamingModel) "离线流式语音 (X-ASR 双语+标点)" else "离线语音 (端侧兜底)",
             if (voiceStatus.isModelBundled && voiceStatus.isSherpaRuntimePresent) {
-                "就绪 · 零拷贝 (${voiceStatus.modelSizeBytes / (1024 * 1024)} MB)"
+                val modeTag = if (voiceStatus.isStreamingModel) "边说边出字" else "离线整句"
+                "就绪 · $modeTag (${voiceStatus.modelSizeBytes / (1024 * 1024)} MB)"
             } else {
                 "未内置"
             },

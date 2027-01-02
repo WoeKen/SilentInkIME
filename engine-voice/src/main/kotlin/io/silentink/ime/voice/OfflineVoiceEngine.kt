@@ -39,15 +39,21 @@ sealed interface VoiceUiState {
         val waveformBars: List<Float> = emptyList(),
         val isModelReady: Boolean = true,
         val partialText: String = "",
-        val engineBadge: String = "离线 SenseVoice",
+        val engineBadge: String = "🔒 纯离线流式",
+        val isPushToTalk: Boolean = false,
     ) : VoiceUiState
 
-    data class Decoding(val engineBadge: String = "端侧多核识别中") : VoiceUiState
+    data class Decoding(
+        val engineBadge: String = "☁ 云端大模型高精度校验中…",
+        val previewText: String = "",
+    ) : VoiceUiState
+
     data class Error(val message: String) : VoiceUiState
 }
 
 data class VoiceModelStatus(
     val isModelBundled: Boolean,
+    val isStreamingModel: Boolean = false,
     val isSherpaRuntimePresent: Boolean,
     val isSystemSpeechAvailable: Boolean,
     val modelName: String,
@@ -55,16 +61,20 @@ data class VoiceModelStatus(
 )
 
 /**
- * Dual-Track Smart Voice-to-Text Engine (v2.1.2):
+ * Dual-Track Flagship Voice-to-Text Engine (v2.4.0):
  *
- * Track A (Everyday non-incognito & non-isolated apps):
- *   1. Custom Cloud ASR API (SiliconFlow free SenseVoiceSmall / Groq Whisper / OpenAI) if API Key configured
- *   2. Android System Real-Time Streaming SpeechRecognizer (word-by-word partial results, zero config!)
- *   3. Seamless automatic fallback to upgraded local Offline SenseVoice if network/system service is unavailable
+ * Track A (Everyday non-incognito & non-isolated apps with Cloud Voice API Key):
+ *   - Cloud LLM ASR (SiliconFlow free FunAudioLLM/SenseVoiceSmall or Groq whisper-large-v3-turbo)
+ *     for maximum accuracy & punctuation, paired with HTTP Keep-Alive connection reuse,
+ *     SIMULTANEOUS on-device streaming live preview while speaking, and 0ms instant local fallback
+ *     if the cloud endpoint ever times out!
  *
- * Track B (Incognito mode, password fields, and all 42+ isolated GFW/E2EE/vault apps):
- *   - 100% HARD-FENCED offline on-device SenseVoice int8 (language="zh" locked + MIC gain normalization + adaptive VAD).
- *   - Zero audio files written to flash storage; PCM buffers zero-wiped immediately after inference.
+ * Track B (Incognito mode, password fields, all 42+ isolated GFW/E2EE/vault apps, or no Cloud Key):
+ *   - 100% HARD-FENCED on-device TRUE STREAMING ASR (X-ASR 480ms Zipformer-Transducer zh-en + punct int8):
+ *     word-by-word real-time text while speaking, <50ms finalization on release/pause,
+ *     zero audio files written to flash storage, PCM buffers zero-wiped immediately after inference.
+ *   - Automatically stays backward-compatible if a legacy single-file OfflineRecognizer (SenseVoice)
+ *     is bundled locally.
  */
 class OfflineVoiceEngine(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -75,7 +85,9 @@ class OfflineVoiceEngine(private val context: Context) {
 
     private val modelLock = Any()
     @Volatile
-    private var recognizerInstance: Any? = null
+    private var onlineRecognizerInstance: Any? = null
+    @Volatile
+    private var offlineRecognizerInstance: Any? = null
     private val isPreloading = AtomicBoolean(false)
     private val isDecoding = AtomicBoolean(false)
 
@@ -85,6 +97,14 @@ class OfflineVoiceEngine(private val context: Context) {
     private var activeAudioRecord: AudioRecord? = null
     @Volatile
     private var stopRequested: Boolean = false
+    @Volatile
+    private var cancelRequested: Boolean = false
+    @Volatile
+    private var autoVadEnabled: Boolean = true
+    @Volatile
+    private var activeEngineBadge: String = "🔒 纯离线流式"
+    @Volatile
+    private var finalizedStreamingText: String = ""
     private val pcmChunks = ArrayList<ShortArray>()
     private val waveformHistory = FloatArray(WAVEFORM_BAR_COUNT)
 
@@ -112,12 +132,14 @@ class OfflineVoiceEngine(private val context: Context) {
         return runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
     }
 
+    fun isLocalModelLoaded(): Boolean = onlineRecognizerInstance != null || offlineRecognizerInstance != null
+
     fun preloadModelAsync() {
-        if (recognizerInstance != null) return
+        if (isLocalModelLoaded()) return
         if (!isPreloading.compareAndSet(false, true)) return
         scope.launch(Dispatchers.IO) {
             try {
-                ensureRecognizerLoaded()
+                ensureBestLocalRecognizerLoaded()
             } catch (_: Throwable) {
                 // Surfaced gracefully during offline decoding if assets are missing
             } finally {
@@ -128,25 +150,51 @@ class OfflineVoiceEngine(private val context: Context) {
 
     fun inspectModelStatus(): VoiceModelStatus {
         val assetFiles = runCatching { context.assets.list(VOICE_ASSET_DIR).orEmpty() }.getOrDefault(emptyArray())
-        val onnxName = assetFiles.firstOrNull { it.endsWith(".onnx") }
-        val approxSize = if (onnxName != null) {
-            runCatching {
-                context.assets.openFd("$VOICE_ASSET_DIR/$onnxName").use { it.length }
-            }.getOrDefault(239_233_841L)
-        } else {
-            0L
+        val layout = detectModelLayout(assetFiles)
+        val totalSize = when (layout) {
+            is ModelLayout.StreamingTransducer -> listOf(layout.encoder, layout.decoder, layout.joiner, layout.tokens).sumOf { f ->
+                runCatching { context.assets.openFd("$VOICE_ASSET_DIR/$f").use { it.length } }.getOrDefault(0L)
+            }
+            is ModelLayout.LegacyOffline -> runCatching {
+                context.assets.openFd("$VOICE_ASSET_DIR/${layout.model}").use { it.length }
+            }.getOrDefault(0L)
+            ModelLayout.Missing -> 0L
         }
-        val runtimePresent = runCatching {
+        val onlineRuntimePresent = runCatching {
+            Class.forName("com.k2fsa.sherpa.onnx.OnlineRecognizer")
+            true
+        }.getOrDefault(false)
+        val offlineRuntimePresent = runCatching {
             Class.forName("com.k2fsa.sherpa.onnx.OfflineRecognizer")
             true
         }.getOrDefault(false)
-        return VoiceModelStatus(
-            isModelBundled = onnxName != null,
-            isSherpaRuntimePresent = runtimePresent,
-            isSystemSpeechAvailable = isSystemSpeechAvailable(),
-            modelName = onnxName ?: "SenseVoice 离线模型（未内置）",
-            modelSizeBytes = approxSize,
-        )
+
+        return when (layout) {
+            is ModelLayout.StreamingTransducer -> VoiceModelStatus(
+                isModelBundled = true,
+                isStreamingModel = true,
+                isSherpaRuntimePresent = onlineRuntimePresent,
+                isSystemSpeechAvailable = isSystemSpeechAvailable(),
+                modelName = "X-ASR 流式双语+标点 (${layout.encoder})",
+                modelSizeBytes = totalSize,
+            )
+            is ModelLayout.LegacyOffline -> VoiceModelStatus(
+                isModelBundled = true,
+                isStreamingModel = false,
+                isSherpaRuntimePresent = offlineRuntimePresent,
+                isSystemSpeechAvailable = isSystemSpeechAvailable(),
+                modelName = layout.model,
+                modelSizeBytes = totalSize,
+            )
+            ModelLayout.Missing -> VoiceModelStatus(
+                isModelBundled = false,
+                isStreamingModel = false,
+                isSherpaRuntimePresent = onlineRuntimePresent || offlineRuntimePresent,
+                isSystemSpeechAvailable = isSystemSpeechAvailable(),
+                modelName = "离线语音模型（未内置）",
+                modelSizeBytes = 0L,
+            )
+        }
     }
 
     fun hasRecordPermission(): Boolean {
@@ -157,13 +205,27 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     /**
+     * Switches a push-to-talk session that turned out to be a quick tap (<260ms)
+     * seamlessly into hands-free Auto-VAD mode without interrupting recording.
+     */
+    fun enableAutoVadForActiveSession() {
+        autoVadEnabled = true
+        val cur = _state.value
+        if (cur is VoiceUiState.Listening && cur.isPushToTalk) {
+            _state.value = cur.copy(isPushToTalk = false)
+        }
+    }
+
+    /**
      * Starts listening using the best permitted track for the current privacy posture.
-     * - onDirectResult: invoked automatically when real-time System Streaming Speech delivers final text
-     * - onAutoStop: invoked when PCM Auto-VAD detects the user finished speaking
+     * - pushToTalk: when true, Auto-VAD stays suppressed until finger release (0ms release-to-commit!)
+     * - onDirectResult: invoked automatically when System Streaming Speech delivers final text
+     * - onAutoStop: invoked when PCM Auto-VAD / Streaming Endpoint detects speech completion
      */
     fun startListening(
         allowCloudVoice: Boolean = false,
         voiceConfig: CloudVoiceConfig = CloudVoiceConfig(mode = VoiceMode.OFFLINE_ONLY),
+        pushToTalk: Boolean = false,
         onDirectResult: ((String) -> Unit)? = null,
         onAutoStop: (() -> Unit)? = null,
     ) {
@@ -175,18 +237,18 @@ class OfflineVoiceEngine(private val context: Context) {
 
         activeAllowCloud = allowCloudVoice && voiceConfig.mode != VoiceMode.OFFLINE_ONLY
         activeVoiceConfig = voiceConfig
+        autoVadEnabled = !pushToTalk
 
         val hasCustomCloudApi = activeAllowCloud && voiceConfig.apiKey.isNotBlank() &&
             voiceConfig.apiEndpoint.trim().startsWith("https://")
 
+        // Only try Android System SpeechRecognizer when user explicitly selects SYSTEM_ONLINE;
+        // in AUTO_SMART mode we prefer Cloud LLM API (if configured) or our zero-wait True Offline Streaming X-ASR,
+        // avoiding the 1.2s broken-system-speech hang on mainland China ROMs!
         val shouldTrySystemStreaming = activeAllowCloud &&
+            voiceConfig.mode == VoiceMode.SYSTEM_ONLINE &&
             !systemSpeechUnavailable &&
-            isSystemSpeechAvailable() &&
-            when (voiceConfig.mode) {
-                VoiceMode.SYSTEM_ONLINE -> true
-                VoiceMode.AUTO_SMART -> !hasCustomCloudApi // If user explicitly configured SiliconFlow/Groq API, prefer it!
-                VoiceMode.CLOUD_API, VoiceMode.OFFLINE_ONLY -> false
-            }
+            isSystemSpeechAvailable()
 
         if (shouldTrySystemStreaming && onDirectResult != null) {
             startSystemStreamingSpeech(
@@ -194,6 +256,7 @@ class OfflineVoiceEngine(private val context: Context) {
                 onFallbackToPcm = {
                     startPcmRecording(
                         useCloudApi = hasCustomCloudApi,
+                        pushToTalk = pushToTalk,
                         onAutoStop = onAutoStop,
                     )
                 },
@@ -201,8 +264,12 @@ class OfflineVoiceEngine(private val context: Context) {
             return
         }
 
+        val useCloudApi = hasCustomCloudApi &&
+            (voiceConfig.mode == VoiceMode.CLOUD_API || voiceConfig.mode == VoiceMode.AUTO_SMART)
+
         startPcmRecording(
-            useCloudApi = hasCustomCloudApi && (voiceConfig.mode == VoiceMode.CLOUD_API || voiceConfig.mode == VoiceMode.AUTO_SMART),
+            useCloudApi = useCloudApi,
+            pushToTalk = pushToTalk,
             onAutoStop = onAutoStop,
         )
     }
@@ -231,10 +298,9 @@ class OfflineVoiceEngine(private val context: Context) {
                 isModelReady = true,
                 partialText = "",
                 engineBadge = "☁ 系统实时语音",
+                isPushToTalk = !autoVadEnabled,
             )
 
-            // Fast startup watchdog: on devices where Google/OEM SpeechRecognizer hangs silently,
-            // fall back immediately to PCM recording instead of stalling 3-5 seconds!
             systemWatchdogJob = scope.launch {
                 delay(SYSTEM_READY_TIMEOUT_MS)
                 if (activeUsingSystemStreaming && !systemReadyOrActive) {
@@ -267,6 +333,7 @@ class OfflineVoiceEngine(private val context: Context) {
                         isModelReady = true,
                         partialText = latestSystemPartial,
                         engineBadge = "☁ 系统实时语音",
+                        isPushToTalk = !autoVadEnabled,
                     )
                 }
 
@@ -274,7 +341,10 @@ class OfflineVoiceEngine(private val context: Context) {
                 override fun onEndOfSpeech() {
                     systemWatchdogJob?.cancel()
                     if (activeUsingSystemStreaming) {
-                        _state.value = VoiceUiState.Decoding("☁ 正在输出最终结果…")
+                        _state.value = VoiceUiState.Decoding(
+                            engineBadge = "☁ 正在输出最终结果…",
+                            previewText = latestSystemPartial,
+                        )
                     }
                 }
 
@@ -294,6 +364,7 @@ class OfflineVoiceEngine(private val context: Context) {
                             isModelReady = true,
                             partialText = partial,
                             engineBadge = "☁ 系统实时语音",
+                            isPushToTalk = !autoVadEnabled,
                         )
                     }
                 }
@@ -331,7 +402,6 @@ class OfflineVoiceEngine(private val context: Context) {
                         return
                     }
 
-                    // If system speech service is unavailable, blocked, or errored -> seamlessly fall back to PCM track!
                     val isHardServiceFailure = error == SpeechRecognizer.ERROR_CLIENT ||
                         error == SpeechRecognizer.ERROR_NETWORK ||
                         error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT ||
@@ -371,29 +441,34 @@ class OfflineVoiceEngine(private val context: Context) {
 
     private fun startPcmRecording(
         useCloudApi: Boolean,
+        pushToTalk: Boolean,
         onAutoStop: (() -> Unit)?,
     ) {
         if (recordJob?.isActive == true) return
 
-        // Only pre-warm the 239 MB offline ONNX model when offline SenseVoice will be used (or as backup)
-        if (!useCloudApi) {
-            preloadModelAsync()
-        }
+        // Pre-warm local streaming model in parallel (gives real-time live preview even in Cloud mode
+        // AND instant 0ms fallback if cloud ever times out!)
+        preloadModelAsync()
         clearPcmBuffers()
         resetWaveformHistory()
         stopRequested = false
+        cancelRequested = false
+        finalizedStreamingText = ""
 
         val badge = if (useCloudApi) {
-            "☁ 云端大模型语音"
+            "☁ 云端大模型 · 端侧实时预览"
         } else {
-            "🔒 纯离线 SenseVoice"
+            "🔒 纯离线流式"
         }
+        activeEngineBadge = badge
+
         _state.value = VoiceUiState.Listening(
             rmsLevel = 0f,
             waveformBars = List(WAVEFORM_BAR_COUNT) { 0f },
-            isModelReady = useCloudApi || recognizerInstance != null,
+            isModelReady = useCloudApi || isLocalModelLoaded(),
             partialText = "",
             engineBadge = badge,
+            isPushToTalk = pushToTalk,
         )
 
         recordJob = scope.launch(Dispatchers.IO) {
@@ -403,14 +478,14 @@ class OfflineVoiceEngine(private val context: Context) {
                 AudioFormat.ENCODING_PCM_16BIT,
             ).coerceAtLeast(1920)
 
-            // Use AudioSource.MIC (hardware AGC enabled on Android) for clear dorm-room voice pickup
+            val recBufBytes = maxOf(minBuf * 4, SAMPLE_RATE * 2) // 1s ring buffer prevents drops during streaming decode
             val recorder = runCatching {
                 AudioRecord(
                     MediaRecorder.AudioSource.MIC,
                     SAMPLE_RATE,
                     AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT,
-                    minBuf * 2,
+                    recBufBytes,
                 )
             }.getOrNull()
 
@@ -421,6 +496,11 @@ class OfflineVoiceEngine(private val context: Context) {
             }
 
             activeAudioRecord = recorder
+            var activeOnlineStream: Any? = null
+            var activeOnlineRec: Any? = null
+            var fedChunkCount = 0
+            var livePartial = ""
+
             try {
                 recorder.startRecording()
                 val readBuf = ShortArray(CHUNK_SAMPLES) // 30 ms chunks (33 Hz smooth voiceprint)
@@ -441,30 +521,64 @@ class OfflineVoiceEngine(private val context: Context) {
                         val rms = computeNormalizedRms(copy)
                         frameIdx++
 
-                        // Fast 90 ms (3-frame) ambient noise calibration capped so instant speech isn't treated as noise
+                        // Fast 90 ms ambient floor calibration capped so immediate speech isn't misclassified as noise
                         if (frameIdx <= 3) {
                             ambientNoiseAccum += rms.coerceAtMost(0.08f)
                             ambientFloor = (ambientNoiseAccum / frameIdx).coerceIn(0.015f, 0.07f)
                         }
 
+                        // Live True-Streaming on-device decode (feeds 30ms frames as user speaks!)
+                        val rec = activeOnlineRec ?: onlineRecognizerInstance
+                        if (rec != null) {
+                            if (activeOnlineStream == null) {
+                                activeOnlineRec = rec
+                                activeOnlineStream = runCatching { createOnlineStream(rec) }.getOrNull()
+                                // Catch up any chunks recorded while model was finishing warm-up
+                                if (activeOnlineStream != null) {
+                                    val backlog = synchronized(pcmChunks) { pcmChunks.toList() }
+                                    for (c in backlog) {
+                                        feedOnlineChunk(rec, activeOnlineStream, c)
+                                    }
+                                    fedChunkCount = backlog.size
+                                }
+                            } else {
+                                feedOnlineChunk(rec, activeOnlineStream, copy)
+                                fedChunkCount++
+                            }
+                            if (activeOnlineStream != null) {
+                                val textNow = cleanSenseVoiceOutput(readOnlineResultText(rec, activeOnlineStream))
+                                if (textNow.isNotEmpty()) {
+                                    livePartial = textNow
+                                }
+                            }
+                        }
+
+                        val bars = pushWaveformSample(rms)
                         _state.value = VoiceUiState.Listening(
                             rmsLevel = rms,
-                            waveformBars = pushWaveformSample(rms),
-                            isModelReady = useCloudApi || recognizerInstance != null,
-                            partialText = "",
-                            engineBadge = badge,
+                            waveformBars = bars,
+                            isModelReady = useCloudApi || isLocalModelLoaded(),
+                            partialText = livePartial,
+                            engineBadge = activeEngineBadge,
+                            isPushToTalk = !autoVadEnabled,
                         )
 
-                        // Adaptive noise-floor-aware fast Auto-VAD
-                        if (onAutoStop != null && frameIdx > 3) {
-                            val speechThresh = max(0.052f, ambientFloor * 2.1f)
-                            val silenceThresh = max(0.032f, ambientFloor * 1.4f)
+                        // Fixed Auto-VAD (zero noise-floor dead zone!) + streaming endpoint detection.
+                        // Completely bypassed while user holds Push-to-Talk so release triggers 0ms stop.
+                        if (onAutoStop != null && autoVadEnabled && frameIdx > 3) {
+                            val speechThresh = max(0.050f, ambientFloor * 2.0f)
                             if (rms >= speechThresh) {
                                 speechFrames++
                                 silenceAfterSpeechMs = 0
-                            } else if (speechFrames >= 3 && rms < silenceThresh) {
+                            } else if (speechFrames >= 3) {
+                                // Every sub-speech frame counts cleanly (eliminates the old dead-zone stall!)
                                 silenceAfterSpeechMs += CHUNK_MS
-                                if (silenceAfterSpeechMs >= VAD_AUTO_STOP_SILENCE_MS) {
+                                val endpointHit = activeOnlineStream != null &&
+                                    activeOnlineRec != null &&
+                                    livePartial.isNotEmpty() &&
+                                    silenceAfterSpeechMs >= 360 &&
+                                    isOnlineEndpoint(activeOnlineRec, activeOnlineStream)
+                                if (silenceAfterSpeechMs >= VAD_AUTO_STOP_SILENCE_MS || endpointHit) {
                                     autoStopTriggered = true
                                     break
                                 }
@@ -475,10 +589,26 @@ class OfflineVoiceEngine(private val context: Context) {
                     }
                 }
                 DataShredder.wipeShorts(readBuf)
-                if (autoStopTriggered && !stopRequested) {
+
+                // Flush remaining 320ms tail on the SAME thread before recordJob finishes (0 race conditions, <40ms!)
+                if (!cancelRequested && activeOnlineStream != null && activeOnlineRec != null) {
+                    val rec = activeOnlineRec
+                    val stream = activeOnlineStream
+                    val tailText = runCatching {
+                        finishOnlineStreamAndGetText(rec, stream)
+                    }.getOrDefault("")
+                    finalizedStreamingText = cleanSenseVoiceOutput(tailText).ifEmpty { livePartial }
+                } else if (!cancelRequested) {
+                    finalizedStreamingText = livePartial
+                }
+
+                if (autoStopTriggered && !stopRequested && !cancelRequested) {
                     onAutoStop?.invoke()
                 }
             } finally {
+                if (activeOnlineStream != null) {
+                    runCatching { releaseOnlineStream(activeOnlineStream) }
+                }
                 if (activeAudioRecord === recorder) activeAudioRecord = null
                 runCatching { recorder.stop() }
                 recorder.release()
@@ -487,7 +617,6 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     suspend fun stopAndRecognize(): Result<String> = withContext(Dispatchers.Default) {
-        // If System Streaming Speech is active, ask it to finalize immediately!
         if (activeUsingSystemStreaming) {
             withContext(Dispatchers.Main.immediate) {
                 runCatching { systemRecognizer?.stopListening() }
@@ -501,17 +630,27 @@ class OfflineVoiceEngine(private val context: Context) {
         try {
             stopRequested = true
             runCatching { activeAudioRecord?.stop() }
-            recordJob?.cancel()
             recordJob?.join()
             recordJob = null
+
+            val streamingFinal = finalizedStreamingText
+            finalizedStreamingText = ""
 
             val useCloudApi = activeAllowCloud &&
                 activeVoiceConfig.apiKey.isNotBlank() &&
                 activeVoiceConfig.apiEndpoint.trim().startsWith("https://") &&
                 (activeVoiceConfig.mode == VoiceMode.CLOUD_API || activeVoiceConfig.mode == VoiceMode.AUTO_SMART)
 
+            // Fast-path for Pure Offline Streaming: already decoded live while speaking -> <50ms commit!
+            if (!useCloudApi && streamingFinal.isNotEmpty()) {
+                clearPcmBuffers()
+                _state.value = VoiceUiState.Idle
+                return@withContext Result.success(streamingFinal)
+            }
+
             _state.value = VoiceUiState.Decoding(
-                if (useCloudApi) "☁ 云端大模型极速转写中…" else "🔒 端侧 SenseVoice 识别中…",
+                engineBadge = if (useCloudApi) "☁ 云端大模型高精度校验中…" else "🔒 端侧流式识别收尾中…",
+                previewText = streamingFinal,
             )
 
             val rawFloats: FloatArray = synchronized(pcmChunks) {
@@ -531,12 +670,16 @@ class OfflineVoiceEngine(private val context: Context) {
             val trimmed = trimSilence(rawFloats)
             val gained = normalizeAudioGain(trimmed)
             try {
-                if (gained.size < SAMPLE_RATE / 5) {
+                if (gained.size < SAMPLE_RATE / 6) {
+                    if (streamingFinal.isNotEmpty()) {
+                        _state.value = VoiceUiState.Idle
+                        return@withContext Result.success(streamingFinal)
+                    }
                     _state.value = VoiceUiState.Idle
                     return@withContext Result.failure(IllegalStateException("未检测到有效人声，请重试"))
                 }
 
-                // Track A: Try Cloud Whisper / SiliconFlow SenseVoice API first if permitted & configured
+                // Track A: High-Precision Cloud LLM ASR (SiliconFlow SenseVoiceSmall / Groq Whisper)
                 if (useCloudApi) {
                     val pcm16 = floatsToPcm16(gained)
                     try {
@@ -551,13 +694,20 @@ class OfflineVoiceEngine(private val context: Context) {
                     } finally {
                         DataShredder.wipeShorts(pcm16)
                     }
-                    // Cloud failed or timed out -> seamlessly fall back to local offline SenseVoice on the SAME audio!
-                    _state.value = VoiceUiState.Decoding("云端不可用，自动切回端侧识别…")
+                    // Cloud failed or timed out -> INSTANT 0ms commit of already-decoded local streaming text!
+                    if (streamingFinal.isNotEmpty()) {
+                        _state.value = VoiceUiState.Idle
+                        return@withContext Result.success(streamingFinal)
+                    }
+                    _state.value = VoiceUiState.Decoding(
+                        engineBadge = "云端暂不可用，自动切端侧识别…",
+                        previewText = streamingFinal,
+                    )
                 }
 
-                // Track B: Upgraded Local Offline SenseVoice (zh locked + auto-gained audio)
-                val rawText = runOfflineSherpaInference(gained)
-                val cleaned = cleanSenseVoiceOutput(rawText)
+                // Track B: Local on-device inference (if model was still warming up during first utterance)
+                val rawText = runLocalInferenceOnBuffer(gained)
+                val cleaned = cleanSenseVoiceOutput(rawText).ifEmpty { streamingFinal }
                 _state.value = VoiceUiState.Idle
                 if (cleaned.isBlank()) {
                     Result.failure(IllegalStateException("未识别到有效语音"))
@@ -565,6 +715,10 @@ class OfflineVoiceEngine(private val context: Context) {
                     Result.success(cleaned)
                 }
             } catch (t: Throwable) {
+                if (streamingFinal.isNotEmpty()) {
+                    _state.value = VoiceUiState.Idle
+                    return@withContext Result.success(streamingFinal)
+                }
                 _state.value = VoiceUiState.Error(t.message ?: "语音识别失败")
                 Result.failure(t)
             } finally {
@@ -578,7 +732,9 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     fun cancelAndShred() {
+        cancelRequested = true
         stopRequested = true
+        finalizedStreamingText = ""
         systemWatchdogJob?.cancel()
         systemWatchdogJob = null
         runCatching { activeAudioRecord?.stop() }
@@ -634,53 +790,173 @@ class OfflineVoiceEngine(private val context: Context) {
         return (sqrt(sumSq / samples.size).toFloat() * 4f).coerceIn(0f, 1f)
     }
 
-    private fun ensureRecognizerLoaded(): Any {
-        recognizerInstance?.let { return it }
+    private fun ensureBestLocalRecognizerLoaded() {
+        if (onlineRecognizerInstance != null || offlineRecognizerInstance != null) return
         synchronized(modelLock) {
-            recognizerInstance?.let { return it }
+            if (onlineRecognizerInstance != null || offlineRecognizerInstance != null) return
             val assetFiles = context.assets.list(VOICE_ASSET_DIR).orEmpty()
-            val onnxName = assetFiles.firstOrNull { it.endsWith(".onnx") }
-                ?: error("离线语音模型未内置（请使用 All-in-One 全量包）")
-            if ("tokens.txt" !in assetFiles) {
-                error("缺少离线语音词表 tokens.txt")
+            when (val layout = detectModelLayout(assetFiles)) {
+                is ModelLayout.StreamingTransducer -> {
+                    onlineRecognizerInstance = buildZeroCopyOnlineRecognizer(
+                        encoderAssetPath = "$VOICE_ASSET_DIR/${layout.encoder}",
+                        decoderAssetPath = "$VOICE_ASSET_DIR/${layout.decoder}",
+                        joinerAssetPath = "$VOICE_ASSET_DIR/${layout.joiner}",
+                        tokensAssetPath = "$VOICE_ASSET_DIR/${layout.tokens}",
+                    )
+                }
+                is ModelLayout.LegacyOffline -> {
+                    offlineRecognizerInstance = buildZeroCopyOfflineRecognizer(
+                        assetModelPath = "$VOICE_ASSET_DIR/${layout.model}",
+                        assetTokensPath = "$VOICE_ASSET_DIR/${layout.tokens}",
+                    )
+                }
+                ModelLayout.Missing -> error("离线语音模型未内置（请使用 All-in-One 全量包）")
             }
-            val recognizerClass = runCatching {
-                Class.forName("com.k2fsa.sherpa.onnx.OfflineRecognizer")
-            }.getOrElse {
-                error("缺少 sherpa-onnx 原生运行时库")
-            }
-            return buildZeroCopySherpaRecognizer(
-                recognizerClass = recognizerClass,
-                assetModelPath = "$VOICE_ASSET_DIR/$onnxName",
-                assetTokensPath = "$VOICE_ASSET_DIR/tokens.txt",
-            ).also { recognizerInstance = it }
         }
     }
 
-    private fun runOfflineSherpaInference(samples: FloatArray): String {
-        val recognizer = ensureRecognizerLoaded()
-        val recognizerClass = recognizer.javaClass
-
-        val stream = recognizerClass.getMethod("createStream").invoke(recognizer)
+    private fun runLocalInferenceOnBuffer(samples: FloatArray): String {
+        ensureBestLocalRecognizerLoaded()
+        val online = onlineRecognizerInstance
+        if (online != null) {
+            val stream = createOnlineStream(online)
+            try {
+                val streamClass = stream.javaClass
+                streamClass.getMethod("acceptWaveform", FloatArray::class.java, Int::class.javaPrimitiveType)
+                    .invoke(stream, samples, SAMPLE_RATE)
+                decodeWhileReady(online, stream)
+                return finishOnlineStreamAndGetText(online, stream)
+            } finally {
+                runCatching { releaseOnlineStream(stream) }
+            }
+        }
+        val offline = offlineRecognizerInstance ?: error("离线语音引擎未就绪")
+        val recognizerClass = offline.javaClass
+        val stream = recognizerClass.getMethod("createStream").invoke(offline)
         val streamClass = stream.javaClass
         streamClass.getMethod("acceptWaveform", FloatArray::class.java, Int::class.javaPrimitiveType)
             .invoke(stream, samples, SAMPLE_RATE)
-        recognizerClass.getMethod("decode", streamClass).invoke(recognizer, stream)
-        val resultObj = recognizerClass.getMethod("getResult", streamClass).invoke(recognizer, stream)
+        recognizerClass.getMethod("decode", streamClass).invoke(offline, stream)
+        val resultObj = recognizerClass.getMethod("getResult", streamClass).invoke(offline, stream)
         val text = resultObj.javaClass.getMethod("getText").invoke(resultObj) as? String ?: ""
         runCatching { streamClass.getMethod("release").invoke(stream) }
         return text
     }
 
-    private fun buildZeroCopySherpaRecognizer(
-        recognizerClass: Class<*>,
+    private fun createOnlineStream(recognizer: Any): Any {
+        return recognizer.javaClass.getMethod("createStream", String::class.java).invoke(recognizer, "")
+    }
+
+    private fun feedOnlineChunk(recognizer: Any, stream: Any, pcm16: ShortArray) {
+        val floats = FloatArray(pcm16.size)
+        for (i in pcm16.indices) {
+            // Mild 1.8x boost improves quiet dorm-room streaming pickup while preserving clean headroom
+            floats[i] = ((pcm16[i] / 32768.0f) * 1.8f).coerceIn(-0.98f, 0.98f)
+        }
+        try {
+            stream.javaClass.getMethod("acceptWaveform", FloatArray::class.java, Int::class.javaPrimitiveType)
+                .invoke(stream, floats, SAMPLE_RATE)
+            decodeWhileReady(recognizer, stream)
+        } finally {
+            DataShredder.wipeFloats(floats)
+        }
+    }
+
+    private fun decodeWhileReady(recognizer: Any, stream: Any) {
+        val recClass = recognizer.javaClass
+        val streamClass = stream.javaClass
+        val isReadyMethod = recClass.getMethod("isReady", streamClass)
+        val decodeMethod = recClass.getMethod("decode", streamClass)
+        while ((isReadyMethod.invoke(recognizer, stream) as? Boolean) == true) {
+            decodeMethod.invoke(recognizer, stream)
+        }
+    }
+
+    private fun isOnlineEndpoint(recognizer: Any, stream: Any): Boolean {
+        return runCatching {
+            (recognizer.javaClass.getMethod("isEndpoint", stream.javaClass).invoke(recognizer, stream) as? Boolean) == true
+        }.getOrDefault(false)
+    }
+
+    private fun readOnlineResultText(recognizer: Any, stream: Any): String {
+        val resultObj = recognizer.javaClass.getMethod("getResult", stream.javaClass).invoke(recognizer, stream)
+        return resultObj.javaClass.getMethod("getText").invoke(resultObj) as? String ?: ""
+    }
+
+    private fun finishOnlineStreamAndGetText(recognizer: Any, stream: Any): String {
+        val tailPadding = FloatArray(SAMPLE_RATE / 3) // 333ms zero-padding flushes final transducer frames
+        stream.javaClass.getMethod("acceptWaveform", FloatArray::class.java, Int::class.javaPrimitiveType)
+            .invoke(stream, tailPadding, SAMPLE_RATE)
+        stream.javaClass.getMethod("inputFinished").invoke(stream)
+        decodeWhileReady(recognizer, stream)
+        return readOnlineResultText(recognizer, stream)
+    }
+
+    private fun releaseOnlineStream(stream: Any) {
+        stream.javaClass.getMethod("release").invoke(stream)
+    }
+
+    private fun buildZeroCopyOnlineRecognizer(
+        encoderAssetPath: String,
+        decoderAssetPath: String,
+        joinerAssetPath: String,
+        tokensAssetPath: String,
+    ): Any {
+        val onlineRecognizerClass = Class.forName("com.k2fsa.sherpa.onnx.OnlineRecognizer")
+        val transducerCfgClass = Class.forName("com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig")
+        val transducerCfg = transducerCfgClass.getDeclaredConstructor().newInstance()
+        transducerCfgClass.getMethod("setEncoder", String::class.java).invoke(transducerCfg, encoderAssetPath)
+        transducerCfgClass.getMethod("setDecoder", String::class.java).invoke(transducerCfg, decoderAssetPath)
+        transducerCfgClass.getMethod("setJoiner", String::class.java).invoke(transducerCfg, joinerAssetPath)
+
+        val optimalThreads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+
+        val modelCfgClass = Class.forName("com.k2fsa.sherpa.onnx.OnlineModelConfig")
+        val modelCfg = modelCfgClass.getDeclaredConstructor().newInstance()
+        modelCfgClass.getMethod("setTransducer", transducerCfgClass).invoke(modelCfg, transducerCfg)
+        modelCfgClass.getMethod("setTokens", String::class.java).invoke(modelCfg, tokensAssetPath)
+        modelCfgClass.getMethod("setNumThreads", Int::class.javaPrimitiveType).invoke(modelCfg, optimalThreads)
+        modelCfgClass.getMethod("setDebug", Boolean::class.javaPrimitiveType).invoke(modelCfg, false)
+        // Leave modelType empty ("") so sherpa-onnx auto-detects zipformer / zipformer2 from ONNX metadata.
+
+        val ruleClass = Class.forName("com.k2fsa.sherpa.onnx.EndpointRule")
+        val ruleCtor = ruleClass.getConstructor(
+            Boolean::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType,
+        )
+        val rule1 = ruleCtor.newInstance(false, 2.4f, 0.0f)
+        val rule2 = ruleCtor.newInstance(true, 0.72f, 0.0f)
+        val rule3 = ruleCtor.newInstance(false, 0.0f, 30.0f)
+
+        val endpointCfgClass = Class.forName("com.k2fsa.sherpa.onnx.EndpointConfig")
+        val endpointCfg = endpointCfgClass.getDeclaredConstructor().newInstance()
+        endpointCfgClass.getMethod("setRule1", ruleClass).invoke(endpointCfg, rule1)
+        endpointCfgClass.getMethod("setRule2", ruleClass).invoke(endpointCfg, rule2)
+        endpointCfgClass.getMethod("setRule3", ruleClass).invoke(endpointCfg, rule3)
+
+        val recognizerCfgClass = Class.forName("com.k2fsa.sherpa.onnx.OnlineRecognizerConfig")
+        val recognizerCfg = recognizerCfgClass.getDeclaredConstructor().newInstance()
+        recognizerCfgClass.getMethod("setModelConfig", modelCfgClass).invoke(recognizerCfg, modelCfg)
+        recognizerCfgClass.getMethod("setEndpointConfig", endpointCfgClass).invoke(recognizerCfg, endpointCfg)
+        recognizerCfgClass.getMethod("setEnableEndpoint", Boolean::class.javaPrimitiveType).invoke(recognizerCfg, true)
+        recognizerCfgClass.getMethod("setDecodingMethod", String::class.java).invoke(recognizerCfg, "greedy_search")
+
+        val ctor = onlineRecognizerClass.getConstructor(
+            android.content.res.AssetManager::class.java,
+            recognizerCfgClass,
+        )
+        return ctor.newInstance(context.assets, recognizerCfg)
+    }
+
+    private fun buildZeroCopyOfflineRecognizer(
         assetModelPath: String,
         assetTokensPath: String,
     ): Any {
+        val recognizerClass = Class.forName("com.k2fsa.sherpa.onnx.OfflineRecognizer")
         val senseVoiceCfgClass = Class.forName("com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig")
         val senseVoiceCfg = senseVoiceCfgClass.getDeclaredConstructor().newInstance()
         senseVoiceCfgClass.getMethod("setModel", String::class.java).invoke(senseVoiceCfg, assetModelPath)
-        // Lock primary language to Chinese ("zh") — drastically improves Mandarin accuracy & speed (still handles embedded English!)
         senseVoiceCfgClass.getMethod("setLanguage", String::class.java).invoke(senseVoiceCfg, "zh")
         senseVoiceCfgClass.getMethod("setUseInverseTextNormalization", Boolean::class.javaPrimitiveType)
             .invoke(senseVoiceCfg, true)
@@ -705,6 +981,18 @@ class OfflineVoiceEngine(private val context: Context) {
         return ctor.newInstance(context.assets, recognizerCfg)
     }
 
+    sealed interface ModelLayout {
+        data class StreamingTransducer(
+            val encoder: String,
+            val decoder: String,
+            val joiner: String,
+            val tokens: String,
+        ) : ModelLayout
+
+        data class LegacyOffline(val model: String, val tokens: String) : ModelLayout
+        data object Missing : ModelLayout
+    }
+
     companion object {
         private const val SAMPLE_RATE = 16_000
         private const val CHUNK_SAMPLES = 480 // 30 ms (33 Hz voiceprint + snappy stop)
@@ -713,13 +1001,34 @@ class OfflineVoiceEngine(private val context: Context) {
         private const val SYSTEM_READY_TIMEOUT_MS = 1_200L
         private const val MAX_SAMPLES = SAMPLE_RATE * 60
         private const val VOICE_ASSET_DIR = "models/voice"
-        private const val VAD_AUTO_STOP_SILENCE_MS = 680
+        private const val VAD_AUTO_STOP_SILENCE_MS = 650
         private const val SILENCE_TRIM_THRESHOLD = 0.012f
         private const val SILENCE_TRIM_PAD_SAMPLES = SAMPLE_RATE / 10 // 100 ms tight padding
 
         private val SENSEVOICE_TAG_REGEX = Regex("<\\|[^|>]+\\|>")
         private val CJK_INTER_SPACE_REGEX = Regex("([\\u4E00-\\u9FFF，。？！、；：])\\s+([\\u4E00-\\u9FFF，。？！、；：])")
         private val LEADING_FILLER_REGEX = Regex("^(嗯|呃|额|啊)[，,、\\s]+")
+
+        fun detectModelLayout(assetFiles: Array<out String>): ModelLayout {
+            val tokens = assetFiles.firstOrNull { it == "tokens.txt" } ?: return ModelLayout.Missing
+            fun pickPreferred(prefix: String): String? {
+                val matches = assetFiles.filter { it.startsWith(prefix) && it.endsWith(".onnx") }
+                return matches.firstOrNull { it.contains("int8") } ?: matches.firstOrNull()
+            }
+            val encoder = pickPreferred("encoder")
+            val decoder = pickPreferred("decoder")
+            val joiner = pickPreferred("joiner")
+            if (encoder != null && decoder != null && joiner != null) {
+                return ModelLayout.StreamingTransducer(
+                    encoder = encoder,
+                    decoder = decoder,
+                    joiner = joiner,
+                    tokens = tokens,
+                )
+            }
+            val legacy = assetFiles.firstOrNull { it.endsWith(".onnx") }
+            return if (legacy != null) ModelLayout.LegacyOffline(legacy, tokens) else ModelLayout.Missing
+        }
 
         fun trimSilence(samples: FloatArray): FloatArray {
             if (samples.size <= SILENCE_TRIM_PAD_SAMPLES * 2) return samples

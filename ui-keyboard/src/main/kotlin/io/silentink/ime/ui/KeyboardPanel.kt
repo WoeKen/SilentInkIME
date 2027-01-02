@@ -112,7 +112,8 @@ sealed interface KeyboardAction {
     data class ClipboardDelete(val id: String) : KeyboardAction
     data object ClipboardShredAll : KeyboardAction
     data class TextEdit(val command: EditCommand) : KeyboardAction
-    data object VoiceStart : KeyboardAction
+    data class VoiceStart(val pushToTalk: Boolean = false) : KeyboardAction
+    data object VoiceEnableAutoVad : KeyboardAction
     data object VoiceStopAndRecognize : KeyboardAction
     data object VoiceCancel : KeyboardAction
     data class HandwritingRecognize(

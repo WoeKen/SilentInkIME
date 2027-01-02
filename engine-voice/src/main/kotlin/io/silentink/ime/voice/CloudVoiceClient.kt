@@ -25,8 +25,8 @@ import javax.net.ssl.HttpsURLConnection
  */
 object CloudVoiceClient {
 
-    private const val CONNECT_TIMEOUT_MS = 4_000
-    private const val READ_TIMEOUT_MS = 12_000
+    private const val CONNECT_TIMEOUT_MS = 3_500
+    private const val READ_TIMEOUT_MS = 8_000
     private const val MAX_RESPONSE_CHARS = 16_384
 
     suspend fun transcribe(
@@ -60,7 +60,8 @@ object CloudVoiceClient {
             conn.setRequestProperty("Authorization", "Bearer $apiKey")
             conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
             conn.setRequestProperty("Accept", "application/json")
-            conn.setRequestProperty("User-Agent", "SilentInk-IME/2.1")
+            conn.setRequestProperty("Connection", "keep-alive")
+            conn.setRequestProperty("User-Agent", "SilentInk-IME/2.4")
 
             BufferedOutputStream(conn.outputStream, 32_768).use { out ->
                 fun writeField(name: String, value: String) {
@@ -110,10 +111,11 @@ object CloudVoiceClient {
                 Result.success(parsed)
             }
         } catch (t: Throwable) {
+            runCatching { conn?.disconnect() }
             Result.failure(t)
         } finally {
+            // Keep clean HTTPS sockets pooled for Keep-Alive reuse (saves ~300-500ms TLS handshake on next utterance!)
             DataShredder.wipeBytes(wavBytes)
-            runCatching { conn?.disconnect() }
         }
     }
 

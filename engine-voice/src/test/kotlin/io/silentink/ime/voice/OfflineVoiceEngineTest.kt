@@ -56,4 +56,22 @@ class OfflineVoiceEngineTest {
         assertEquals("今天晚上吃火锅！", CloudVoiceClient.parseTranscriptionJson("""{"text": "今天晚上吃火锅！"}"""))
         assertEquals("你好", CloudVoiceClient.parseTranscriptionJson("""{"text":"\u4f60\u597d"}"""))
     }
+
+    @Test
+    fun detectsStreamingTransducerVsLegacyOfflineModelLayout() {
+        val streaming = OfflineVoiceEngine.detectModelLayout(
+            arrayOf("encoder.int8.onnx", "decoder.onnx", "joiner.int8.onnx", "tokens.txt"),
+        )
+        assertTrue(streaming is OfflineVoiceEngine.ModelLayout.StreamingTransducer)
+        streaming as OfflineVoiceEngine.ModelLayout.StreamingTransducer
+        assertEquals("encoder.int8.onnx", streaming.encoder)
+        assertEquals("decoder.onnx", streaming.decoder)
+        assertEquals("joiner.int8.onnx", streaming.joiner)
+
+        val legacy = OfflineVoiceEngine.detectModelLayout(arrayOf("model.int8.onnx", "tokens.txt"))
+        assertTrue(legacy is OfflineVoiceEngine.ModelLayout.LegacyOffline)
+
+        val missing = OfflineVoiceEngine.detectModelLayout(arrayOf("README.txt"))
+        assertTrue(missing is OfflineVoiceEngine.ModelLayout.Missing)
+    }
 }

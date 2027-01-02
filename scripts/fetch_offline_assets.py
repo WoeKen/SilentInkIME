@@ -27,13 +27,13 @@ VOICE_LIBS_DIR = ROOT / "app" / "libs"
 RIME_ICE_ZIP_URL = "https://github.com/iDvel/rime-ice/archive/refs/heads/main.zip"
 RIME_STROKE_URL = "https://raw.githubusercontent.com/rime/rime-stroke/master/stroke.dict.yaml"
 RIME_WUBI_URL = "https://raw.githubusercontent.com/rime/rime-wubi/master/wubi86.dict.yaml"
-SENSEVOICE_TAR_URL = (
+STREAMING_VOICE_TAR_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
-    "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2"
+    "sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2"
 )
 SHERPA_AAR_URL = (
-    "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.10.42/"
-    "sherpa-onnx-1.10.42.aar"
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/"
+    "sherpa-onnx-2.0.4.aar"
 )
 
 
@@ -114,17 +114,32 @@ def fetch_sherpa_voice(tmp: Path) -> None:
     aar_dest = VOICE_LIBS_DIR / "sherpa-onnx.aar"
     download_file(SHERPA_AAR_URL, aar_dest)
 
-    tar_path = tmp / "sensevoice.tar.bz2"
-    download_file(SENSEVOICE_TAR_URL, tar_path)
+    tar_path = tmp / "x_asr_streaming.tar.bz2"
+    download_file(STREAMING_VOICE_TAR_URL, tar_path)
     with tarfile.open(tar_path, "r:bz2") as tf:
-        tf.extractall(tmp / "sensevoice_extract")
-    model_root = next((tmp / "sensevoice_extract").iterdir())
+        tf.extractall(tmp / "voice_extract")
+    model_root = next((tmp / "voice_extract").iterdir())
 
-    for filename in ("model.int8.onnx", "tokens.txt"):
-        src = model_root / filename
-        if src.exists():
-            shutil.copy2(src, VOICE_ASSETS_DIR / filename)
-    print(f"[fetch] Offline SenseVoice int8 model ready in {VOICE_ASSETS_DIR}")
+    # Remove stale legacy SenseVoice files so APK stays lean (~130MB instead of 370MB)
+    for stale in VOICE_ASSETS_DIR.glob("*.onnx"):
+        stale.unlink()
+    stale_tokens = VOICE_ASSETS_DIR / "tokens.txt"
+    if stale_tokens.exists():
+        stale_tokens.unlink()
+
+    copied = []
+    for src in sorted(model_root.iterdir()):
+        if not src.is_file():
+            continue
+        name = src.name
+        if name == "tokens.txt" or (name.endswith(".onnx") and (
+            name.startswith("encoder") or name.startswith("decoder") or name.startswith("joiner")
+        )):
+            shutil.copy2(src, VOICE_ASSETS_DIR / name)
+            copied.append(name)
+    if len(copied) < 4:
+        raise RuntimeError(f"Expected streaming transducer files (encoder/decoder/joiner/tokens), got: {copied}")
+    print(f"[fetch] Offline X-ASR 480ms streaming zh-en-punct int8 model ready in {VOICE_ASSETS_DIR}: {copied}")
 
 
 def main() -> None:

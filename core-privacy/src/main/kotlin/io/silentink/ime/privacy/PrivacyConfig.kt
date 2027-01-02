@@ -5,10 +5,10 @@ import java.security.MessageDigest
 
 @Serializable
 enum class VoiceMode(val displayName: String, val description: String) {
-    AUTO_SMART("智能优选", "日常自动用云端/系统实时流式语音（边说边出字），无痕及敏感 App 自动退回纯离线"),
-    SYSTEM_ONLINE("系统实时流式", "调用手机内置在线语音服务（免配置、边说边出字），不可用时自动切本地离线"),
-    CLOUD_API("云端大模型 API", "使用 SiliconFlow(免费)/Groq/OpenAI 语音转写，超高准确率与标点"),
-    OFFLINE_ONLY("始终纯离线", "100% 本机端侧 SenseVoice 识别，永不上传任何音频"),
+    AUTO_SMART("智能双轨", "日常优先 ☁云端大模型高精度 + 端侧流式实时预览；无痕、敏感 App 或无 Key 自动退守 🔒纯离线流式（边说边出字）"),
+    CLOUD_API("云端大模型", "使用 SiliconFlow(免费)/Groq 语音大模型高精度转写 + 端侧流式实时预览，断网瞬间 0ms 回落本地"),
+    OFFLINE_ONLY("纯离线流式", "100% 本机端侧 X-ASR 流式识别（中英双语+自带标点、边说边出字），永不上传任何音频"),
+    SYSTEM_ONLINE("系统流式", "调用手机内置系统在线语音服务（需本机支持），不可用时自动退回本地流式"),
 }
 
 @Serializable

@@ -15,7 +15,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -55,6 +58,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -560,11 +564,18 @@ fun OfflineVoicePanel(
     onAction: (KeyboardAction) -> Unit,
 ) {
     val listeningState = voiceState as? VoiceUiState.Listening
+    val decodingState = voiceState as? VoiceUiState.Decoding
     val isListening = listeningState != null
-    val isDecoding = voiceState is VoiceUiState.Decoding
+    val isDecoding = decodingState != null
     val isError = voiceState is VoiceUiState.Error
+    val isPushToTalk = listeningState?.isPushToTalk == true
     val targetRms = listeningState?.rmsLevel ?: 0f
     val waveformBars = listeningState?.waveformBars.orEmpty()
+    var isHoldingButton by remember { mutableStateOf(false) }
+
+    val latestIsListening by rememberUpdatedState(isListening)
+    val latestIsDecoding by rememberUpdatedState(isDecoding)
+    val latestOnAction by rememberUpdatedState(onAction)
 
     val smoothRms by animateFloatAsState(
         targetValue = targetRms,
@@ -598,7 +609,12 @@ fun OfflineVoicePanel(
     val engineBadge = when (voiceState) {
         is VoiceUiState.Listening -> voiceState.engineBadge
         is VoiceUiState.Decoding -> voiceState.engineBadge
-        else -> "智能语音识别"
+        else -> "智能双轨语音"
+    }
+    val livePreview = when (voiceState) {
+        is VoiceUiState.Listening -> voiceState.partialText
+        is VoiceUiState.Decoding -> voiceState.previewText
+        else -> ""
     }
     val barCountPerSide = 10
     val primaryWaveColor = when {
@@ -617,7 +633,7 @@ fun OfflineVoicePanel(
         modifier = Modifier
             .fillMaxWidth()
             .height(adaptivePanelHeight())
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -651,30 +667,59 @@ fun OfflineVoicePanel(
             )
         }
 
-        // Real-time streaming partial transcript preview (word-by-word as you speak!)
-        val partial = listeningState?.partialText.orEmpty()
-        if (partial.isNotEmpty()) {
-            Text(
-                text = partial,
-                color = palette.keyText,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+        // Real-time word-by-word live streaming preview (stays visible during cloud refinement!)
+        if (livePreview.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.keyBackground.copy(alpha = 0.72f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = livePreview,
+                    color = palette.keyText,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
-        // Centerpiece: Symmetric 60fps Dynamic Voiceprint Waveform + Interactive Mic Core
+        // Centerpiece: Symmetric 60fps Dynamic Voiceprint + Dual Push-to-Talk / Tap Interactive Core
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
                 .clip(RoundedCornerShape(16.dp))
-                .clickable {
-                    if (isListening) {
-                        onAction(KeyboardAction.VoiceStopAndRecognize)
-                    } else if (!isDecoding) {
-                        onAction(KeyboardAction.VoiceStart)
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        if (latestIsDecoding) {
+                            waitForUpOrCancellation()
+                            return@awaitEachGesture
+                        }
+                        val wasListening = latestIsListening
+                        val downAtMs = SystemClock.uptimeMillis()
+                        if (!wasListening) {
+                            isHoldingButton = true
+                            latestOnAction(KeyboardAction.VoiceStart(pushToTalk = true))
+                        }
+                        waitForUpOrCancellation()
+                        isHoldingButton = false
+                        val heldMs = SystemClock.uptimeMillis() - downAtMs
+                        if (wasListening) {
+                            // Tapping while already listening immediately stops & commits!
+                            latestOnAction(KeyboardAction.VoiceStopAndRecognize)
+                        } else if (heldMs >= 260L) {
+                            // Push-to-Talk release: 0ms VAD delay -> instant recognition/commit!
+                            latestOnAction(KeyboardAction.VoiceStopAndRecognize)
+                        } else {
+                            // Quick tap (<260ms): switch seamlessly into hands-free Auto-VAD mode
+                            latestOnAction(KeyboardAction.VoiceEnableAutoVad)
+                        }
                     }
                 },
             contentAlignment = Alignment.Center,
@@ -682,7 +727,7 @@ fun OfflineVoicePanel(
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val centerX = size.width / 2f
                 val centerY = size.height / 2f
-                val coreRadius = 31.dp.toPx()
+                val coreRadius = 30.dp.toPx()
 
                 // Expanding acoustic ripple halo while listening or decoding
                 if (isListening || isDecoding) {
@@ -707,7 +752,7 @@ fun OfflineVoicePanel(
                 val availablePerSide = (centerX - innerGap - 8.dp.toPx()).coerceAtLeast(36.dp.toPx())
                 val stepX = availablePerSide / barCountPerSide
                 val barWidth = (stepX * 0.44f).coerceIn(3.dp.toPx(), 5.5.dp.toPx())
-                val maxBarHeight = (size.height * 0.78f).coerceIn(28.dp.toPx(), 72.dp.toPx())
+                val maxBarHeight = (size.height * 0.78f).coerceIn(26.dp.toPx(), 68.dp.toPx())
                 val minBarHeight = 6.dp.toPx()
                 val twoPi = (2.0 * PI).toFloat()
 
@@ -729,7 +774,6 @@ fun OfflineVoicePanel(
                         }
                         isError -> 0.12f
                         else -> {
-                            // Calm idle breathing equalizer
                             val breath = (sin(wavePhase * twoPi - i * 0.45f) * 0.5f + 0.5f)
                             ((0.14f + breath * 0.22f) * taper).coerceIn(0.12f, 0.38f)
                         }
@@ -748,7 +792,6 @@ fun OfflineVoicePanel(
                     )
                     val corner = CornerRadius(barWidth / 2f, barWidth / 2f)
 
-                    // Right side bar (radiating outward from center)
                     val rightX = centerX + innerGap + i * stepX
                     drawRoundRect(
                         brush = brush,
@@ -757,7 +800,6 @@ fun OfflineVoicePanel(
                         cornerRadius = corner,
                     )
 
-                    // Left side mirrored bar
                     val leftX = centerX - innerGap - i * stepX - barWidth
                     drawRoundRect(
                         brush = brush,
@@ -768,18 +810,19 @@ fun OfflineVoicePanel(
                 }
             }
 
-            // Soft dynamic inner glow behind mic button
+            // Soft dynamic inner glow behind mic button (expands gently while pressing/speaking)
+            val glowExtra = if (isHoldingButton) 8f else 0f
             Box(
                 modifier = Modifier
-                    .size((66 + smoothRms * 14).dp)
+                    .size((64 + glowExtra + smoothRms * 14).dp)
                     .clip(CircleShape)
-                    .background(primaryWaveColor.copy(alpha = if (isListening) 0.24f else 0.14f)),
+                    .background(primaryWaveColor.copy(alpha = if (isListening) 0.28f else 0.14f)),
             )
 
             // Interactive Mic / Stop core button
             Box(
                 modifier = Modifier
-                    .size(62.dp)
+                    .size(if (isHoldingButton) 64.dp else 60.dp)
                     .clip(CircleShape)
                     .background(
                         if (isListening) palette.dangerAccent
@@ -788,7 +831,7 @@ fun OfflineVoicePanel(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                    imageVector = if (isListening && !isPushToTalk) Icons.Rounded.Stop else Icons.Rounded.Mic,
                     contentDescription = "语音输入",
                     tint = palette.accentKeyText,
                     modifier = Modifier.size(28.dp),
@@ -797,11 +840,11 @@ fun OfflineVoicePanel(
         }
 
         val statusText = when (voiceState) {
-            is VoiceUiState.Idle -> "点击声纹或麦克风立即说话，说完停顿自动上屏"
-            is VoiceUiState.Listening -> if (voiceState.isModelReady) {
-                "正在收音…说完停顿自动上屏，点击立即结束"
-            } else {
-                "正在收音（首次预热离线模型中，可继续说话）…"
+            is VoiceUiState.Idle -> "按住说话松手即上屏（0ms停顿）· 或轻点连续说"
+            is VoiceUiState.Listening -> when {
+                isHoldingButton || isPushToTalk -> "正在收音…松手立即上屏（0ms 零停顿）"
+                voiceState.isModelReady -> "正在收音…停顿自动上屏，轻点立即结束"
+                else -> "正在收音（首次预热端侧流式模型中，可继续说话）…"
             }
             is VoiceUiState.Decoding -> voiceState.engineBadge
             is VoiceUiState.Error -> voiceState.message
@@ -809,7 +852,7 @@ fun OfflineVoicePanel(
         Text(
             text = statusText,
             color = if (voiceState is VoiceUiState.Error) palette.dangerAccent else palette.keySubText,
-            fontSize = 12.sp,
+            fontSize = 11.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

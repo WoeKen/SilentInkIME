@@ -1,5 +1,6 @@
 package io.silentink.ime
 
+import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipDescription
@@ -194,6 +195,19 @@ class SilentInkImeService :
         serviceScope.launch {
             for (action in actionQueue) {
                 processActionOrdered(action)
+            }
+        }
+        // Gently pre-warm the ~134MB offline streaming voice model on 6GB+ RAM devices once mic is granted,
+        // eliminating first-tap cold-start delay without risking OOM on low-memory devices.
+        serviceScope.launch {
+            delay(2_200L)
+            if (app.voiceEngine.hasRecordPermission()) {
+                val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                val memInfo = ActivityManager.MemoryInfo()
+                am?.getMemoryInfo(memInfo)
+                if (memInfo.totalMem >= 6L * 1024L * 1024L * 1024L) {
+                    app.voiceEngine.preloadModelAsync()
+                }
             }
         }
     }
@@ -1167,7 +1181,8 @@ class SilentInkImeService :
             }
 
             is KeyboardAction.TextEdit -> handleTextEdit(action.command)
-            is KeyboardAction.VoiceStart -> startVoiceListeningWithPolicy()
+            is KeyboardAction.VoiceStart -> startVoiceListeningWithPolicy(pushToTalk = action.pushToTalk)
+            is KeyboardAction.VoiceEnableAutoVad -> app.voiceEngine.enableAutoVadForActiveSession()
 
             is KeyboardAction.VoiceStopAndRecognize -> {
                 serviceScope.launch {
@@ -1239,12 +1254,27 @@ class SilentInkImeService :
         }
     }
 
-    private fun startVoiceListeningWithPolicy() {
+    private fun startVoiceListeningWithPolicy(pushToTalk: Boolean = false) {
         val privacy = app.settingsStore.settings.value.privacy
         val allowCloud = privacy.canUseCloudVoice(fieldPolicy.value)
+        val rawVoiceCfg = privacy.voiceConfig
+        val aiCfg = privacy.aiConfig
+        // Convenience: if user already configured SiliconFlow API Key in AI Assistant and left Voice Key blank,
+        // seamlessly reuse it for SiliconFlow SenseVoiceSmall (still strictly gated by allowCloud privacy fence!).
+        val effectiveVoiceCfg = if (
+            rawVoiceCfg.apiKey.isBlank() &&
+            aiCfg.apiKey.isNotBlank() &&
+            aiCfg.apiEndpoint.contains("siliconflow.cn", ignoreCase = true) &&
+            rawVoiceCfg.apiEndpoint.contains("siliconflow.cn", ignoreCase = true)
+        ) {
+            rawVoiceCfg.copy(apiKey = aiCfg.apiKey)
+        } else {
+            rawVoiceCfg
+        }
         app.voiceEngine.startListening(
             allowCloudVoice = allowCloud,
-            voiceConfig = privacy.voiceConfig,
+            voiceConfig = effectiveVoiceCfg,
+            pushToTalk = pushToTalk,
             onDirectResult = { text ->
                 serviceScope.launch {
                     currentInputConnection?.commitText(text, 1)
