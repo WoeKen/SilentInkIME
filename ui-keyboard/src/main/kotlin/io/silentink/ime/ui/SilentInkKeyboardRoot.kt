@@ -40,10 +40,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,7 +59,6 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 import io.silentink.ime.privacy.ClipboardEntry
 import io.silentink.ime.privacy.FieldPrivacyPolicy
 import io.silentink.ime.privacy.OtpSuggestion
@@ -65,10 +66,13 @@ import io.silentink.ime.rime.EngineSnapshot
 import io.silentink.ime.rime.LayoutFamily
 import io.silentink.ime.rime.MathSuggestion
 import io.silentink.ime.voice.VoiceUiState
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun SilentInkKeyboardRoot(
-    snapshot: EngineSnapshot,
+    snapshotFlow: StateFlow<EngineSnapshot>,
     uiConfig: KeyboardUiConfig,
     fieldPolicy: FieldPrivacyPolicy,
     activePanel: KeyboardPanel,
@@ -77,17 +81,17 @@ fun SilentInkKeyboardRoot(
     useRandomizedPasswordNumpad: Boolean,
     clipboardBurnAfterPaste: Boolean,
     selectingMode: Boolean,
-    clipboardEntries: List<ClipboardEntry>,
-    voiceState: VoiceUiState,
-    handwritingCandidates: List<String>,
+    clipboardEntriesFlow: StateFlow<List<ClipboardEntry>>,
+    voiceStateFlow: StateFlow<VoiceUiState>,
+    handwritingCandidatesFlow: StateFlow<List<String>>,
     handwritingCloudActive: Boolean = false,
-    handwritingCloudFetching: Boolean = false,
-    assistantState: AssistantUiState = AssistantUiState(),
-    statusNotice: String?,
-    undoDeletePreview: String? = null,
-    otpSuggestion: OtpSuggestion? = null,
-    quickPasteSuggestion: QuickPasteSuggestion? = null,
-    mathSuggestion: MathSuggestion? = null,
+    handwritingCloudFetchingFlow: StateFlow<Boolean>,
+    assistantStateFlow: StateFlow<AssistantUiState>,
+    statusNoticeFlow: StateFlow<String?>,
+    undoDeletePreviewFlow: StateFlow<String?>,
+    otpSuggestionFlow: StateFlow<OtpSuggestion?>,
+    quickPasteSuggestionFlow: StateFlow<QuickPasteSuggestion?>,
+    mathSuggestionFlow: StateFlow<MathSuggestion?>,
     onNavBarColorSync: (colorArgb: Int, isLightBackground: Boolean) -> Unit,
     onAction: (KeyboardAction) -> Unit,
 ) {
@@ -117,15 +121,29 @@ fun SilentInkKeyboardRoot(
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
 
-    val dispatchWithFeedback: (KeyboardAction) -> Unit = { action ->
-        if (uiConfig.hapticFeedbackEnabled) {
-            performDistinctHaptic(vibrator, view, action)
+    val latestUiConfig by rememberUpdatedState(uiConfig)
+    val latestOnAction by rememberUpdatedState(onAction)
+    // Stable callback identity across recompositions so key grids skip recomposing while typing!
+    val dispatchWithFeedback: (KeyboardAction) -> Unit = remember(vibrator, view, audioManager) {
+        { action: KeyboardAction ->
+            val cfg = latestUiConfig
+            if (cfg.hapticFeedbackEnabled) {
+                performDistinctHaptic(vibrator, view, action)
+            }
+            if (cfg.keyClickSoundEnabled) {
+                performDistinctKeySound(audioManager, cfg.keyClickVolume, action)
+            }
+            latestOnAction(action)
         }
-        if (uiConfig.keyClickSoundEnabled) {
-            performDistinctKeySound(audioManager, uiConfig.keyClickVolume, action)
-        }
-        onAction(action)
     }
+
+    // Only track schema & composing boolean at root so rapid candidate updates NEVER recompose the 26-key grid!
+    val activeSchema by remember(snapshotFlow) {
+        snapshotFlow.map { it.schema }.distinctUntilChanged()
+    }.collectAsState(initial = snapshotFlow.value.schema)
+    val isComposing by remember(snapshotFlow) {
+        snapshotFlow.map { it.preedit.isNotEmpty() }.distinctUntilChanged()
+    }.collectAsState(initial = snapshotFlow.value.preedit.isNotEmpty())
 
     val density = LocalDensity.current
     var dragOffsetXDp by remember(uiConfig.floatingOffsetXDp) { mutableFloatStateOf(uiConfig.floatingOffsetXDp) }
@@ -181,17 +199,17 @@ fun SilentInkKeyboardRoot(
                     .weight(1f)
                     .padding(bottom = 6.dp),
             ) {
-                KeyboardToolbarAndCandidates(
-                    snapshot = snapshot,
+                IsolatedToolbarHost(
+                    snapshotFlow = snapshotFlow,
                     activePanel = activePanel,
                     incognitoActive = incognitoActive,
                     isPasswordMuted = isPasswordMuted,
                     isHighSensitivityApp = fieldPolicy.isHighSensitivityApp,
-                    statusNotice = statusNotice,
-                    undoDeletePreview = undoDeletePreview,
-                    otpSuggestion = otpSuggestion,
-                    quickPasteSuggestion = quickPasteSuggestion,
-                    mathSuggestion = mathSuggestion,
+                    statusNoticeFlow = statusNoticeFlow,
+                    undoDeletePreviewFlow = undoDeletePreviewFlow,
+                    otpSuggestionFlow = otpSuggestionFlow,
+                    quickPasteSuggestionFlow = quickPasteSuggestionFlow,
+                    mathSuggestionFlow = mathSuggestionFlow,
                     palette = palette,
                     onAction = dispatchWithFeedback,
                 )
@@ -235,19 +253,25 @@ fun SilentInkKeyboardRoot(
                                 },
                             )
 
-                            KeyboardPanel.CANDIDATES_EXPANDED -> ExpandedCandidatesPanel(
-                                candidates = snapshot.candidates,
-                                palette = palette,
-                                onAction = dispatchWithFeedback,
-                            )
+                            KeyboardPanel.CANDIDATES_EXPANDED -> {
+                                val expandedSnap by snapshotFlow.collectAsState()
+                                ExpandedCandidatesPanel(
+                                    candidates = expandedSnap.candidates,
+                                    palette = palette,
+                                    onAction = dispatchWithFeedback,
+                                )
+                            }
 
-                            KeyboardPanel.CLIPBOARD -> ClipboardPanel(
-                                entries = clipboardEntries,
-                                customPhrases = uiConfig.customPhrases,
-                                burnAfterPaste = clipboardBurnAfterPaste,
-                                palette = palette,
-                                onAction = dispatchWithFeedback,
-                            )
+                            KeyboardPanel.CLIPBOARD -> {
+                                val clipEntries by clipboardEntriesFlow.collectAsState()
+                                ClipboardPanel(
+                                    entries = clipEntries,
+                                    customPhrases = uiConfig.customPhrases,
+                                    burnAfterPaste = clipboardBurnAfterPaste,
+                                    palette = palette,
+                                    onAction = dispatchWithFeedback,
+                                )
+                            }
 
                             KeyboardPanel.EMOJI -> EmojiAndSymbolsPanel(
                                 startOnSymbols = false,
@@ -271,28 +295,38 @@ fun SilentInkKeyboardRoot(
                                 onAction = dispatchWithFeedback,
                             )
 
-                            KeyboardPanel.VOICE -> OfflineVoicePanel(
-                                voiceState = voiceState,
-                                palette = palette,
-                                onAction = dispatchWithFeedback,
-                            )
+                            KeyboardPanel.VOICE -> {
+                                val voiceState by voiceStateFlow.collectAsState()
+                                OfflineVoicePanel(
+                                    voiceState = voiceState,
+                                    palette = palette,
+                                    onAction = dispatchWithFeedback,
+                                )
+                            }
 
-                            KeyboardPanel.HANDWRITING -> OfflineHandwritingPanel(
-                                candidates = handwritingCandidates,
-                                cloudActive = handwritingCloudActive,
-                                cloudFetching = handwritingCloudFetching,
-                                palette = palette,
-                                onAction = dispatchWithFeedback,
-                            )
+                            KeyboardPanel.HANDWRITING -> {
+                                val hwCandidates by handwritingCandidatesFlow.collectAsState()
+                                val hwCloudFetching by handwritingCloudFetchingFlow.collectAsState()
+                                OfflineHandwritingPanel(
+                                    candidates = hwCandidates,
+                                    cloudActive = handwritingCloudActive,
+                                    cloudFetching = hwCloudFetching,
+                                    palette = palette,
+                                    onAction = dispatchWithFeedback,
+                                )
+                            }
 
-                            KeyboardPanel.TRANSLATE_AI -> TranslateAndAiPanel(
-                                state = assistantState,
-                                palette = palette,
-                                onAction = dispatchWithFeedback,
-                            )
+                            KeyboardPanel.TRANSLATE_AI -> {
+                                val assistantState by assistantStateFlow.collectAsState()
+                                TranslateAndAiPanel(
+                                    state = assistantState,
+                                    palette = palette,
+                                    onAction = dispatchWithFeedback,
+                                )
+                            }
 
                             KeyboardPanel.SCHEMA_PICKER -> SchemaAndModePickerPanel(
-                                currentSchema = snapshot.schema,
+                                currentSchema = activeSchema,
                                 currentMode = uiConfig.displayMode,
                                 palette = palette,
                                 onAction = dispatchWithFeedback,
@@ -300,31 +334,34 @@ fun SilentInkKeyboardRoot(
 
                             KeyboardPanel.MORE_TOOLS -> MoreToolsPanel(
                                 incognitoActive = incognitoActive,
-                                schemaBadge = snapshot.schema.shortBadge,
+                                schemaBadge = activeSchema.shortBadge,
                                 modeLabel = uiConfig.displayMode.displayName,
                                 palette = palette,
                                 onAction = dispatchWithFeedback,
                             )
 
                             KeyboardPanel.KEYBOARD -> {
-                                when (snapshot.schema.layoutType) {
-                                    LayoutFamily.T9_9KEY -> T9NineKeyLayout(
-                                        snapshot = snapshot,
-                                        editorAction = fieldPolicy.editorAction,
-                                        uiConfig = uiConfig,
-                                        palette = palette,
-                                        onAction = dispatchWithFeedback,
-                                    )
+                                when (activeSchema.layoutType) {
+                                    LayoutFamily.T9_9KEY -> {
+                                        val t9Snap by snapshotFlow.collectAsState()
+                                        T9NineKeyLayout(
+                                            snapshot = t9Snap,
+                                            editorAction = fieldPolicy.editorAction,
+                                            uiConfig = uiConfig,
+                                            palette = palette,
+                                            onAction = dispatchWithFeedback,
+                                        )
+                                    }
 
                                     LayoutFamily.QWERTY_26,
                                     LayoutFamily.CODING_EN,
                                     -> QwertyAndCodingLayout(
-                                        schema = snapshot.schema,
+                                        schema = activeSchema,
                                         shiftState = shiftState,
                                         editorAction = fieldPolicy.editorAction,
                                         isUriField = fieldPolicy.isUriField,
                                         isEmailField = fieldPolicy.isEmailField,
-                                        isComposing = snapshot.preedit.isNotEmpty(),
+                                        isComposing = isComposing,
                                         uiConfig = uiConfig,
                                         palette = palette,
                                         onAction = dispatchWithFeedback,
@@ -398,6 +435,44 @@ fun SilentInkKeyboardRoot(
             }
         }
     }
+}
+
+@Composable
+private fun IsolatedToolbarHost(
+    snapshotFlow: StateFlow<EngineSnapshot>,
+    activePanel: KeyboardPanel,
+    incognitoActive: Boolean,
+    isPasswordMuted: Boolean,
+    isHighSensitivityApp: Boolean,
+    statusNoticeFlow: StateFlow<String?>,
+    undoDeletePreviewFlow: StateFlow<String?>,
+    otpSuggestionFlow: StateFlow<OtpSuggestion?>,
+    quickPasteSuggestionFlow: StateFlow<QuickPasteSuggestion?>,
+    mathSuggestionFlow: StateFlow<MathSuggestion?>,
+    palette: KeyboardPalette,
+    onAction: (KeyboardAction) -> Unit,
+) {
+    val snapshot by snapshotFlow.collectAsState()
+    val statusNotice by statusNoticeFlow.collectAsState()
+    val undoDeletePreview by undoDeletePreviewFlow.collectAsState()
+    val otpSuggestion by otpSuggestionFlow.collectAsState()
+    val quickPasteSuggestion by quickPasteSuggestionFlow.collectAsState()
+    val mathSuggestion by mathSuggestionFlow.collectAsState()
+
+    KeyboardToolbarAndCandidates(
+        snapshot = snapshot,
+        activePanel = activePanel,
+        incognitoActive = incognitoActive,
+        isPasswordMuted = isPasswordMuted,
+        isHighSensitivityApp = isHighSensitivityApp,
+        statusNotice = statusNotice,
+        undoDeletePreview = undoDeletePreview,
+        otpSuggestion = otpSuggestion,
+        quickPasteSuggestion = quickPasteSuggestion,
+        mathSuggestion = mathSuggestion,
+        palette = palette,
+        onAction = onAction,
+    )
 }
 
 private fun performDistinctHaptic(

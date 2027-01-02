@@ -1,5 +1,6 @@
 package io.silentink.ime.ui
 
+import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -24,6 +25,7 @@ enum class KeyboardDisplayMode(val displayName: String) {
     SPLIT("拇指分离"),
 }
 
+@Immutable
 @Serializable
 data class KeyboardUiConfig(
     val themePreset: ThemePreset = ThemePreset.MATERIAL_YOU,

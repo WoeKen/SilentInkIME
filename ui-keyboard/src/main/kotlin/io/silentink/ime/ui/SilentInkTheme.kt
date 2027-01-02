@@ -5,10 +5,13 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 
+@Immutable
 data class KeyboardPalette(
     val background: Color,
     val toolbarBackground: Color,
@@ -36,7 +39,8 @@ fun rememberKeyboardPalette(
     val isDark = isSystemInDarkTheme()
     val context = LocalContext.current
 
-    val base = when (preset) {
+    return remember(preset, incognitoActive, isDark, context) {
+        val base = when (preset) {
         ThemePreset.OLED_PURE_BLACK -> KeyboardPalette(
             background = Color(0xFF000000),
             toolbarBackground = Color(0xFF070709),
@@ -253,8 +257,9 @@ fun rememberKeyboardPalette(
         }
     }
 
-    return if (incognitoActive) base else base.copy(
-        incognitoBadgeBg = base.actionKeyBackground,
-        incognitoBadgeFg = base.keySubText,
-    )
+        if (incognitoActive) base else base.copy(
+            incognitoBadgeBg = base.actionKeyBackground,
+            incognitoBadgeFg = base.keySubText,
+        )
+    }
 }

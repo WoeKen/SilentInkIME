@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -19,6 +20,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.ExtractedTextRequest
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.content.ContextCompat
@@ -142,6 +144,7 @@ class SilentInkImeService :
                 val privacyCfg = app.settingsStore.settings.value.privacy
                 app.clipboardManager.onScreenOff(privacyCfg)
                 app.voiceEngine.cancelAndShred()
+                app.voiceEngine.releaseLocalModelIfIdle()
                 app.rimeEngine.clearCloudMemoryCache()
                 app.handwritingEngine.clearCloudMemoryCache()
                 handwritingJob?.cancel()
@@ -259,24 +262,15 @@ class SilentInkImeService :
 
             setContent {
                 val settings by app.settingsStore.settings.collectAsState()
-                val snapshot by app.rimeEngine.snapshot.collectAsState()
                 val panel by activePanel.collectAsState()
                 val shift by shiftState.collectAsState()
                 val policy by fieldPolicy.collectAsState()
                 val selecting by selectingMode.collectAsState()
-                val clipEntries by app.clipboardManager.entries.collectAsState()
-                val voiceState by app.voiceEngine.state.collectAsState()
-                val hwCandidates by handwritingCandidates.collectAsState()
-                val hwCloudFetching by handwritingCloudFetching.collectAsState()
-                val activeAssistant by assistantState.collectAsState()
-                val notice by toolbarNotice.collectAsState()
-                val undoPreview by undoDeleteBuffer.collectAsState()
-                val activeOtp by otpSuggestion.collectAsState()
-                val activeQuickPaste by quickPasteSuggestion.collectAsState()
-                val activeMath by mathSuggestion.collectAsState()
+                val navBarSync = remember { ::syncNavigationBarColor }
+                val actionHandler = remember { ::handleAction }
 
                 SilentInkKeyboardRoot(
-                    snapshot = snapshot,
+                    snapshotFlow = app.rimeEngine.snapshot,
                     uiConfig = settings.ui,
                     fieldPolicy = policy,
                     activePanel = panel,
@@ -285,19 +279,19 @@ class SilentInkImeService :
                     useRandomizedPasswordNumpad = settings.privacy.randomizePasswordNumpad && policy.isNumericPasswordField,
                     clipboardBurnAfterPaste = settings.privacy.clipboardBurnAfterPaste,
                     selectingMode = selecting,
-                    clipboardEntries = clipEntries,
-                    voiceState = voiceState,
-                    handwritingCandidates = hwCandidates,
+                    clipboardEntriesFlow = app.clipboardManager.entries,
+                    voiceStateFlow = app.voiceEngine.state,
+                    handwritingCandidatesFlow = handwritingCandidates,
                     handwritingCloudActive = settings.privacy.canUseCloudHandwriting(policy),
-                    handwritingCloudFetching = hwCloudFetching,
-                    assistantState = activeAssistant,
-                    statusNotice = notice,
-                    undoDeletePreview = undoPreview,
-                    otpSuggestion = activeOtp,
-                    quickPasteSuggestion = activeQuickPaste,
-                    mathSuggestion = activeMath,
-                    onNavBarColorSync = ::syncNavigationBarColor,
-                    onAction = ::handleAction,
+                    handwritingCloudFetchingFlow = handwritingCloudFetching,
+                    assistantStateFlow = assistantState,
+                    statusNoticeFlow = toolbarNotice,
+                    undoDeletePreviewFlow = undoDeleteBuffer,
+                    otpSuggestionFlow = otpSuggestion,
+                    quickPasteSuggestionFlow = quickPasteSuggestion,
+                    mathSuggestionFlow = mathSuggestion,
+                    onNavBarColorSync = navBarSync,
+                    onAction = actionHandler,
                 )
             }
         }
@@ -328,20 +322,29 @@ class SilentInkImeService :
         serviceScope.launch {
             val allowWrite = settings.privacy.canPersistLearning(policy)
             val allowCloud = settings.privacy.canUseCloudCandidate(policy)
-            app.rimeEngine.setLearningPolicy(
+            if (!restarting) {
+                undoDeleteBuffer.value = null
+                currentInputConnection?.finishComposingText()
+            }
+            app.rimeEngine.syncSessionPolicy(
                 incognito = !allowWrite && (settings.privacy.incognitoMode || policy.forceIncognito),
                 allowLearningWrite = allowWrite,
                 allowCloudCandidate = allowCloud,
                 cloudProvider = settings.privacy.cloudProvider,
+                clearComposition = !restarting,
+                customPhrases = settings.ui.customPhrases,
+                fuzzyPinyin = settings.fuzzyPinyin,
+                showEnglishBilingualGloss = settings.ui.showEnglishBilingualGloss,
             )
-            if (!restarting) {
-                undoDeleteBuffer.value = null
-                currentInputConnection?.finishComposingText()
-                app.rimeEngine.clearComposition()
-            }
-            app.rimeEngine.setCustomPhrases(settings.ui.customPhrases)
-            app.rimeEngine.setFuzzyPinyin(settings.fuzzyPinyin)
-            app.rimeEngine.setEnglishBilingualGloss(settings.ui.showEnglishBilingualGloss)
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            // Proactively free idle ~140MB ONNX native voice model under Android memory pressure
+            // so aggressive OEM background-kill policies never terminate SilentInk IME.
+            app.voiceEngine.releaseLocalModelIfIdle()
         }
     }
 

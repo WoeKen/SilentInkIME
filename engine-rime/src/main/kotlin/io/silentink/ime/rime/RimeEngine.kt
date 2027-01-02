@@ -70,6 +70,10 @@ class RimeEngine(
     // Ephemeral RAM-only rolling tail (max 7 chars) for cross-commit contextual association & bigram boost
     private var recentCommittedTail: String = ""
     private var recentEnglishWord: String = ""
+    // Dirty-check caches so repeated onStartInputView calls skip redundant work
+    private var lastAppliedCustomPhrases: Map<String, List<String>>? = null
+    private var lastAppliedFuzzyConfig: FuzzyPinyinConfig? = null
+    private var lastAppliedBilingualGloss: Boolean? = null
 
     /**
      * Non-blocking initialization: immediately serves core words while extracting
@@ -143,8 +147,79 @@ class RimeEngine(
         fallback.englishLexicon.clearOnlineGlossCache()
     }
 
+    /**
+     * Single-lock atomic session sync called on every onStartInputView():
+     * replaces 5 sequential mutex acquisitions & 5 redundant UI recompositions with
+     * one dirty-checked lock acquisition and a single snapshot emission.
+     */
+    suspend fun syncSessionPolicy(
+        incognito: Boolean,
+        allowLearningWrite: Boolean,
+        allowCloudCandidate: Boolean,
+        cloudProvider: CloudProvider,
+        clearComposition: Boolean,
+        customPhrases: Map<String, List<String>>,
+        fuzzyPinyin: FuzzyPinyinConfig,
+        showEnglishBilingualGloss: Boolean,
+    ) = mutex.withLock {
+        val incognitoChanged = incognitoMode != incognito
+        incognitoMode = incognito
+        canWriteLearning = allowLearningWrite && !incognito
+        this.cloudAllowedForCurrentField = allowCloudCandidate && !incognito && cloudProvider != CloudProvider.OFF
+        this.cloudProvider = if (this.cloudAllowedForCurrentField) cloudProvider else CloudProvider.OFF
+        if (!this.cloudAllowedForCurrentField) {
+            cancelCloudLookupLocked()
+            if (incognito) {
+                cloudClient.clearMemoryCache()
+                fallback.englishLexicon.clearOnlineGlossCache()
+            }
+        }
+        if (clearComposition) {
+            cancelCloudLookupLocked()
+            composingBuffer.clear()
+            composingAltChars.clear()
+            selectedT9Syllable = null
+            currentAssociations = emptyList()
+            pendingPhraseCode.clear()
+            pendingPhraseText.clear()
+            recentCommittedTail = ""
+            recentEnglishWord = ""
+            if (nativeStarted) {
+                RimeNativeBridge.clearComposition()
+            }
+        }
+        if (incognitoChanged && nativeStarted) {
+            RimeNativeBridge.clearComposition()
+            RimeNativeBridge.shutdown()
+            if (incognito) assetManager.shredIncognitoWorkspace()
+            val userDir = if (incognito) assetManager.ephemeralIncognitoDir else assetManager.persistentUserDir
+            nativeStarted = RimeNativeBridge.startup(
+                sharedDir = assetManager.sharedDataDir.absolutePath,
+                userDir = userDir.absolutePath,
+                fullCheck = false,
+            )
+            if (nativeStarted) RimeNativeBridge.selectSchema(activeSchema.rimeSchemaId)
+        }
+        if (lastAppliedCustomPhrases != customPhrases) {
+            fallback.clearCustomEntries()
+            fallback.addCustomEntries(customPhrases)
+            lastAppliedCustomPhrases = customPhrases
+        }
+        if (lastAppliedFuzzyConfig != fuzzyPinyin) {
+            fallback.fuzzyConfig = fuzzyPinyin
+            lastAppliedFuzzyConfig = fuzzyPinyin
+        }
+        if (lastAppliedBilingualGloss != showEnglishBilingualGloss) {
+            fallback.showEnglishBilingualGloss = showEnglishBilingualGloss
+            lastAppliedBilingualGloss = showEnglishBilingualGloss
+        }
+        publishState()
+    }
+
     suspend fun setEnglishBilingualGloss(enabled: Boolean) = mutex.withLock {
+        if (lastAppliedBilingualGloss == enabled) return@withLock
         fallback.showEnglishBilingualGloss = enabled
+        lastAppliedBilingualGloss = enabled
         publishState()
     }
 
@@ -168,13 +243,17 @@ class RimeEngine(
     }
 
     suspend fun setCustomPhrases(phrases: Map<String, List<String>>) = mutex.withLock {
+        if (lastAppliedCustomPhrases == phrases) return@withLock
         fallback.clearCustomEntries()
         fallback.addCustomEntries(phrases)
+        lastAppliedCustomPhrases = phrases
         publishState()
     }
 
     suspend fun setFuzzyPinyin(config: FuzzyPinyinConfig) = mutex.withLock {
+        if (lastAppliedFuzzyConfig == config) return@withLock
         fallback.fuzzyConfig = config
+        lastAppliedFuzzyConfig = config
         publishState()
     }
 

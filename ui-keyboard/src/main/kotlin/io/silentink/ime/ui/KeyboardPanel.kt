@@ -1,5 +1,6 @@
 package io.silentink.ime.ui
 
+import androidx.compose.runtime.Immutable
 import io.silentink.ime.glide.TouchPoint
 import io.silentink.ime.handwriting.InkStroke
 import io.silentink.ime.rime.InputSchema
@@ -48,6 +49,7 @@ enum class AssistantTask(val label: String) {
     AI_FORMAL("正式书面"),
 }
 
+@Immutable
 data class AssistantUiState(
     val sourceText: String = "",
     val resultText: String = "",
@@ -62,6 +64,7 @@ data class AssistantUiState(
     val hasAiKey: Boolean = false,
 )
 
+@Immutable
 data class QuickPasteSuggestion(
     val text: String,
     val previewText: String,

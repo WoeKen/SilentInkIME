@@ -27,6 +27,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.lang.reflect.Method
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
@@ -87,12 +88,17 @@ class OfflineVoiceEngine(private val context: Context) {
     @Volatile
     private var onlineRecognizerInstance: Any? = null
     @Volatile
+    private var onlineMethodCache: OnlineMethodCache? = null
+    @Volatile
     private var offlineRecognizerInstance: Any? = null
+    @Volatile
+    private var offlineMethodCache: OfflineMethodCache? = null
     private val isPreloading = AtomicBoolean(false)
     private val isDecoding = AtomicBoolean(false)
 
     private var recordJob: Job? = null
     private var systemWatchdogJob: Job? = null
+    private var idleUnloadJob: Job? = null
     @Volatile
     private var activeAudioRecord: AudioRecord? = null
     @Volatile
@@ -135,16 +141,51 @@ class OfflineVoiceEngine(private val context: Context) {
     fun isLocalModelLoaded(): Boolean = onlineRecognizerInstance != null || offlineRecognizerInstance != null
 
     fun preloadModelAsync() {
-        if (isLocalModelLoaded()) return
+        idleUnloadJob?.cancel()
+        if (isLocalModelLoaded()) {
+            scheduleIdleUnload()
+            return
+        }
         if (!isPreloading.compareAndSet(false, true)) return
         scope.launch(Dispatchers.IO) {
             try {
                 ensureBestLocalRecognizerLoaded()
+                scheduleIdleUnload()
             } catch (_: Throwable) {
                 // Surfaced gracefully during offline decoding if assets are missing
             } finally {
                 isPreloading.set(false)
             }
+        }
+    }
+
+    /**
+     * Releases the native ONNX voice recognizer (~140MB native RAM) when voice is completely idle.
+     * Invoked automatically after 5 minutes of inactivity, on screen-off, or on Android onTrimMemory().
+     * Reloads transparently on next voice session.
+     */
+    fun releaseLocalModelIfIdle() {
+        if (recordJob?.isActive == true || isDecoding.get() || activeUsingSystemStreaming) return
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        synchronized(modelLock) {
+            if (recordJob?.isActive == true || isDecoding.get()) return
+            onlineRecognizerInstance?.let { rec ->
+                runCatching { onlineMethodCache?.releaseRec?.invoke(rec) }
+            }
+            offlineRecognizerInstance?.let { rec ->
+                runCatching { offlineMethodCache?.releaseRec?.invoke(rec) }
+            }
+            onlineRecognizerInstance = null
+            offlineRecognizerInstance = null
+        }
+    }
+
+    private fun scheduleIdleUnload() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = scope.launch {
+            delay(IDLE_UNLOAD_TIMEOUT_MS)
+            releaseLocalModelIfIdle()
         }
     }
 
@@ -445,6 +486,7 @@ class OfflineVoiceEngine(private val context: Context) {
         onAutoStop: (() -> Unit)?,
     ) {
         if (recordJob?.isActive == true) return
+        idleUnloadJob?.cancel()
 
         // Pre-warm local streaming model in parallel (gives real-time live preview even in Cloud mode
         // AND instant 0ms fallback if cloud ever times out!)
@@ -728,6 +770,7 @@ class OfflineVoiceEngine(private val context: Context) {
             }
         } finally {
             isDecoding.set(false)
+            scheduleIdleUnload()
         }
     }
 
@@ -748,6 +791,7 @@ class OfflineVoiceEngine(private val context: Context) {
             mainScope.launch { destroySystemRecognizerOnMain() }
         }
         _state.value = VoiceUiState.Idle
+        scheduleIdleUnload()
     }
 
     private fun pushWaveformSample(rms: Float): List<Float> {
@@ -797,18 +841,22 @@ class OfflineVoiceEngine(private val context: Context) {
             val assetFiles = context.assets.list(VOICE_ASSET_DIR).orEmpty()
             when (val layout = detectModelLayout(assetFiles)) {
                 is ModelLayout.StreamingTransducer -> {
-                    onlineRecognizerInstance = buildZeroCopyOnlineRecognizer(
+                    val rec = buildZeroCopyOnlineRecognizer(
                         encoderAssetPath = "$VOICE_ASSET_DIR/${layout.encoder}",
                         decoderAssetPath = "$VOICE_ASSET_DIR/${layout.decoder}",
                         joinerAssetPath = "$VOICE_ASSET_DIR/${layout.joiner}",
                         tokensAssetPath = "$VOICE_ASSET_DIR/${layout.tokens}",
                     )
+                    onlineMethodCache = OnlineMethodCache.from(rec.javaClass)
+                    onlineRecognizerInstance = rec
                 }
                 is ModelLayout.LegacyOffline -> {
-                    offlineRecognizerInstance = buildZeroCopyOfflineRecognizer(
+                    val rec = buildZeroCopyOfflineRecognizer(
                         assetModelPath = "$VOICE_ASSET_DIR/${layout.model}",
                         assetTokensPath = "$VOICE_ASSET_DIR/${layout.tokens}",
                     )
+                    offlineMethodCache = OfflineMethodCache.from(rec.javaClass)
+                    offlineRecognizerInstance = rec
                 }
                 ModelLayout.Missing -> error("离线语音模型未内置（请使用 All-in-One 全量包）")
             }
@@ -818,12 +866,11 @@ class OfflineVoiceEngine(private val context: Context) {
     private fun runLocalInferenceOnBuffer(samples: FloatArray): String {
         ensureBestLocalRecognizerLoaded()
         val online = onlineRecognizerInstance
-        if (online != null) {
+        val onlineCache = onlineMethodCache
+        if (online != null && onlineCache != null) {
             val stream = createOnlineStream(online)
             try {
-                val streamClass = stream.javaClass
-                streamClass.getMethod("acceptWaveform", FloatArray::class.java, Int::class.javaPrimitiveType)
-                    .invoke(stream, samples, SAMPLE_RATE)
+                onlineCache.acceptWaveform.invoke(stream, samples, SAMPLE_RATE)
                 decodeWhileReady(online, stream)
                 return finishOnlineStreamAndGetText(online, stream)
             } finally {
@@ -831,31 +878,30 @@ class OfflineVoiceEngine(private val context: Context) {
             }
         }
         val offline = offlineRecognizerInstance ?: error("离线语音引擎未就绪")
-        val recognizerClass = offline.javaClass
-        val stream = recognizerClass.getMethod("createStream").invoke(offline)
-        val streamClass = stream.javaClass
-        streamClass.getMethod("acceptWaveform", FloatArray::class.java, Int::class.javaPrimitiveType)
-            .invoke(stream, samples, SAMPLE_RATE)
-        recognizerClass.getMethod("decode", streamClass).invoke(offline, stream)
-        val resultObj = recognizerClass.getMethod("getResult", streamClass).invoke(offline, stream)
-        val text = resultObj.javaClass.getMethod("getText").invoke(resultObj) as? String ?: ""
-        runCatching { streamClass.getMethod("release").invoke(stream) }
+        val offlineCache = offlineMethodCache ?: OfflineMethodCache.from(offline.javaClass).also { offlineMethodCache = it }
+        val stream = offlineCache.createStream.invoke(offline)
+        offlineCache.acceptWaveform.invoke(stream, samples, SAMPLE_RATE)
+        offlineCache.decode.invoke(offline, stream)
+        val resultObj = offlineCache.getResult.invoke(offline, stream)
+        val text = offlineCache.getText.invoke(resultObj) as? String ?: ""
+        runCatching { offlineCache.releaseStream.invoke(stream) }
         return text
     }
 
     private fun createOnlineStream(recognizer: Any): Any {
-        return recognizer.javaClass.getMethod("createStream", String::class.java).invoke(recognizer, "")
+        val cache = onlineMethodCache ?: OnlineMethodCache.from(recognizer.javaClass).also { onlineMethodCache = it }
+        return cache.createStream.invoke(recognizer, "")
     }
 
     private fun feedOnlineChunk(recognizer: Any, stream: Any, pcm16: ShortArray) {
+        val cache = onlineMethodCache ?: OnlineMethodCache.from(recognizer.javaClass).also { onlineMethodCache = it }
         val floats = FloatArray(pcm16.size)
         for (i in pcm16.indices) {
             // Mild 1.8x boost improves quiet dorm-room streaming pickup while preserving clean headroom
             floats[i] = ((pcm16[i] / 32768.0f) * 1.8f).coerceIn(-0.98f, 0.98f)
         }
         try {
-            stream.javaClass.getMethod("acceptWaveform", FloatArray::class.java, Int::class.javaPrimitiveType)
-                .invoke(stream, floats, SAMPLE_RATE)
+            cache.acceptWaveform.invoke(stream, floats, SAMPLE_RATE)
             decodeWhileReady(recognizer, stream)
         } finally {
             DataShredder.wipeFloats(floats)
@@ -863,37 +909,96 @@ class OfflineVoiceEngine(private val context: Context) {
     }
 
     private fun decodeWhileReady(recognizer: Any, stream: Any) {
-        val recClass = recognizer.javaClass
-        val streamClass = stream.javaClass
-        val isReadyMethod = recClass.getMethod("isReady", streamClass)
-        val decodeMethod = recClass.getMethod("decode", streamClass)
-        while ((isReadyMethod.invoke(recognizer, stream) as? Boolean) == true) {
-            decodeMethod.invoke(recognizer, stream)
+        val cache = onlineMethodCache ?: OnlineMethodCache.from(recognizer.javaClass).also { onlineMethodCache = it }
+        while ((cache.isReady.invoke(recognizer, stream) as? Boolean) == true) {
+            cache.decode.invoke(recognizer, stream)
         }
     }
 
     private fun isOnlineEndpoint(recognizer: Any, stream: Any): Boolean {
+        val cache = onlineMethodCache ?: return false
         return runCatching {
-            (recognizer.javaClass.getMethod("isEndpoint", stream.javaClass).invoke(recognizer, stream) as? Boolean) == true
+            (cache.isEndpoint.invoke(recognizer, stream) as? Boolean) == true
         }.getOrDefault(false)
     }
 
     private fun readOnlineResultText(recognizer: Any, stream: Any): String {
-        val resultObj = recognizer.javaClass.getMethod("getResult", stream.javaClass).invoke(recognizer, stream)
-        return resultObj.javaClass.getMethod("getText").invoke(resultObj) as? String ?: ""
+        val cache = onlineMethodCache ?: OnlineMethodCache.from(recognizer.javaClass).also { onlineMethodCache = it }
+        val resultObj = cache.getResult.invoke(recognizer, stream)
+        return cache.getText.invoke(resultObj) as? String ?: ""
     }
 
     private fun finishOnlineStreamAndGetText(recognizer: Any, stream: Any): String {
+        val cache = onlineMethodCache ?: OnlineMethodCache.from(recognizer.javaClass).also { onlineMethodCache = it }
         val tailPadding = FloatArray(SAMPLE_RATE / 3) // 333ms zero-padding flushes final transducer frames
-        stream.javaClass.getMethod("acceptWaveform", FloatArray::class.java, Int::class.javaPrimitiveType)
-            .invoke(stream, tailPadding, SAMPLE_RATE)
-        stream.javaClass.getMethod("inputFinished").invoke(stream)
+        cache.acceptWaveform.invoke(stream, tailPadding, SAMPLE_RATE)
+        cache.inputFinished.invoke(stream)
         decodeWhileReady(recognizer, stream)
         return readOnlineResultText(recognizer, stream)
     }
 
     private fun releaseOnlineStream(stream: Any) {
-        stream.javaClass.getMethod("release").invoke(stream)
+        onlineMethodCache?.releaseStream?.invoke(stream)
+            ?: stream.javaClass.getMethod("release").invoke(stream)
+    }
+
+    /** Cached reflection Method handles resolved once at model load time (zero per-30ms lookup overhead). */
+    private class OnlineMethodCache(
+        val createStream: Method,
+        val isReady: Method,
+        val decode: Method,
+        val isEndpoint: Method,
+        val getResult: Method,
+        val releaseRec: Method,
+        val acceptWaveform: Method,
+        val inputFinished: Method,
+        val releaseStream: Method,
+        val getText: Method,
+    ) {
+        companion object {
+            fun from(recClass: Class<*>): OnlineMethodCache {
+                val streamClass = Class.forName("com.k2fsa.sherpa.onnx.OnlineStream")
+                val resultClass = Class.forName("com.k2fsa.sherpa.onnx.OnlineRecognizerResult")
+                return OnlineMethodCache(
+                    createStream = recClass.getMethod("createStream", String::class.java),
+                    isReady = recClass.getMethod("isReady", streamClass),
+                    decode = recClass.getMethod("decode", streamClass),
+                    isEndpoint = recClass.getMethod("isEndpoint", streamClass),
+                    getResult = recClass.getMethod("getResult", streamClass),
+                    releaseRec = recClass.getMethod("release"),
+                    acceptWaveform = streamClass.getMethod("acceptWaveform", FloatArray::class.java, Int::class.javaPrimitiveType),
+                    inputFinished = streamClass.getMethod("inputFinished"),
+                    releaseStream = streamClass.getMethod("release"),
+                    getText = resultClass.getMethod("getText"),
+                )
+            }
+        }
+    }
+
+    private class OfflineMethodCache(
+        val createStream: Method,
+        val decode: Method,
+        val getResult: Method,
+        val releaseRec: Method,
+        val acceptWaveform: Method,
+        val releaseStream: Method,
+        val getText: Method,
+    ) {
+        companion object {
+            fun from(recClass: Class<*>): OfflineMethodCache {
+                val streamClass = Class.forName("com.k2fsa.sherpa.onnx.OfflineStream")
+                val resultClass = Class.forName("com.k2fsa.sherpa.onnx.OfflineRecognizerResult")
+                return OfflineMethodCache(
+                    createStream = recClass.getMethod("createStream"),
+                    decode = recClass.getMethod("decode", streamClass),
+                    getResult = recClass.getMethod("getResult", streamClass),
+                    releaseRec = recClass.getMethod("release"),
+                    acceptWaveform = streamClass.getMethod("acceptWaveform", FloatArray::class.java, Int::class.javaPrimitiveType),
+                    releaseStream = streamClass.getMethod("release"),
+                    getText = resultClass.getMethod("getText"),
+                )
+            }
+        }
     }
 
     private fun buildZeroCopyOnlineRecognizer(
@@ -999,6 +1104,7 @@ class OfflineVoiceEngine(private val context: Context) {
         private const val CHUNK_MS = 30
         private const val WAVEFORM_BAR_COUNT = 12
         private const val SYSTEM_READY_TIMEOUT_MS = 1_200L
+        private const val IDLE_UNLOAD_TIMEOUT_MS = 300_000L // 5 min idle -> free ~140MB native ONNX RAM
         private const val MAX_SAMPLES = SAMPLE_RATE * 60
         private const val VOICE_ASSET_DIR = "models/voice"
         private const val VAD_AUTO_STOP_SILENCE_MS = 650

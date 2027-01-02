@@ -1,0 +1,19 @@
+# SilentInk IME Static ART Baseline Profile
+# Pre-compiles core IME service, Compose keyboard UI, pinyin/English engine,
+# privacy fence, and streaming voice classes at install time to eliminate first-frame jank.
+HSPLio/silentink/ime/SilentInkApplication;->**(**)**
+HSPLio/silentink/ime/SilentInkImeService;->**(**)**
+HSPLio/silentink/ime/SettingsStore;->**(**)**
+HSPLio/silentink/ime/ui/SilentInkKeyboardRootKt;->**(**)**
+HSPLio/silentink/ime/ui/QwertyAndCodingLayoutKt;->**(**)**
+HSPLio/silentink/ime/ui/T9NineKeyLayoutKt;->**(**)**
+HSPLio/silentink/ime/ui/KeyboardToolbarAndCandidatesKt;->**(**)**
+HSPLio/silentink/ime/ui/SilentInkThemeKt;->**(**)**
+HSPLio/silentink/ime/ui/UtilityPanelsKt;->**(**)**
+HSPLio/silentink/ime/rime/RimeEngine;->**(**)**
+HSPLio/silentink/ime/rime/FallbackOfflineEngine;->**(**)**
+HSPLio/silentink/ime/rime/EnglishLexiconEngine;->**(**)**
+HSPLio/silentink/ime/privacy/FieldPrivacyClassifier;->**(**)**
+HSPLio/silentink/ime/privacy/PrivacyConfig;->**(**)**
+HSPLio/silentink/ime/privacy/TextDeletionHelper;->**(**)**
+HSPLio/silentink/ime/voice/OfflineVoiceEngine;->**(**)**
