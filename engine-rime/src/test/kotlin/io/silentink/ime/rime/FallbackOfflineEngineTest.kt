@@ -283,6 +283,48 @@ class FallbackOfflineEngineTest {
             assertEquals("xi'an", CloudPinyinClient.sanitizePinyinWithSeparator("xi'an'"))
             val (t9Sep, _) = engine.decode("94'26", InputSchema.PINYIN_T9)
             assertTrue("T9 94'26 should contain 西安, got: ${t9Sep.take(6).map { it.text }}", t9Sep.take(6).any { it.text == "西安" })
+
+            // 15. v2.4.3 Mixed full+initial fuzzy long sentences (e.g. wozdaonizgm -> 我知道你在干什么 / 我知道你在干嘛)
+            val (fuzzy1, _) = engine.decode("wozdaonizgm", InputSchema.PINYIN_26)
+            assertTrue(
+                "wozdaonizgm should surface 我知道你在干什么 in top 3, got: ${fuzzy1.take(5).map { it.text }}",
+                fuzzy1.take(3).any { it.text == "我知道你在干什么" },
+            )
+            assertTrue(
+                "wozdaonizgm should also surface 我知道你在干嘛 in top 3, got: ${fuzzy1.take(5).map { it.text }}",
+                fuzzy1.take(3).any { it.text == "我知道你在干嘛" },
+            )
+            val (fuzzy2, _) = engine.decode("wozdaonizgsm", InputSchema.PINYIN_26)
+            assertEquals("我知道你在干什么", fuzzy2.first().text)
+            val (fuzzy3, _) = engine.decode("woxzaichif", InputSchema.PINYIN_26)
+            assertTrue(
+                "woxzaichif should surface 我现在吃饭 in top 3, got: ${fuzzy3.take(5).map { it.text }}",
+                fuzzy3.take(3).any { it.text == "我现在吃饭" },
+            )
+            val (fuzzy3b, _) = engine.decode("woxzaizchif", InputSchema.PINYIN_26)
+            assertTrue(
+                "woxzaizchif should surface 我想在这吃饭 or 我现在在吃饭 in top 3, got: ${fuzzy3b.take(5).map { it.text }}",
+                fuzzy3b.take(3).any { it.text == "我想在这吃饭" || it.text == "我现在在吃饭" },
+            )
+            val (fuzzy4, _) = engine.decode("nijtianmyousj", InputSchema.PINYIN_26)
+            assertTrue(
+                "nijtianmyousj should surface 你今天没有时间 in top 3, got: ${fuzzy4.take(5).map { it.text }}",
+                fuzzy4.take(3).any { it.text == "你今天没有时间" },
+            )
+            val (fuzzy4b, _) = engine.decode("njtianmyousj", InputSchema.PINYIN_26)
+            assertTrue(
+                "njtianmyousj should surface 那几天没有时间 or 你今天没有时间 in top 3, got: ${fuzzy4b.take(5).map { it.text }}",
+                fuzzy4b.take(3).any { it.text == "那几天没有时间" || it.text == "你今天没有时间" },
+            )
+            val (fuzzy5, _) = engine.decode("wbzdaotazgm", InputSchema.PINYIN_26)
+            assertTrue(
+                "wbzdaotazgm should surface 我不知道他在干什么/干嘛 in top 3, got: ${fuzzy5.take(5).map { it.text }}",
+                fuzzy5.take(3).any { it.text == "我不知道他在干什么" || it.text == "我不知道他在干嘛" },
+            )
+            assertEquals(
+                "wozhidaonizaiganshenme",
+                engine.resolveExpandedCloudFallbackQuery("wozdaonizgm", InputSchema.PINYIN_26),
+            )
         } finally {
             tempDir.deleteRecursively()
         }

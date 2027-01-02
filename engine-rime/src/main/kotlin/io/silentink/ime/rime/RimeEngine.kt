@@ -708,7 +708,13 @@ class RimeEngine(
         isCloudFetchingNow = true
         activeCloudJob = bgScope.launch {
             delay(CLOUD_DEBOUNCE_MS)
-            val fetched = cloudClient.fetchCandidates(cloudPinyin, provider, maxResults = 5).map { item ->
+            val fallbackHint = fallback.resolveExpandedCloudFallbackQuery(raw, activeSchema)
+            val fetched = cloudClient.fetchCandidates(
+                rawPinyin = cloudPinyin,
+                provider = provider,
+                maxResults = 5,
+                fallbackExpandedQuery = fallbackHint,
+            ).map { item ->
                 // Map full-span cloud match back to raw buffer length (handles T9 digits & Shuangpin cleanly)
                 if (item.consumedLength >= cloudPinyin.length) {
                     item.copy(consumedLength = raw.length)

@@ -135,12 +135,16 @@ class CloudPinyinClient {
         rawPinyin: String,
         provider: CloudProvider,
         maxResults: Int = 5,
+        fallbackExpandedQuery: String? = null,
     ): List<CandidateItem> {
         if (provider == CloudProvider.OFF) return emptyList()
         val query = sanitizePinyinWithSeparator(rawPinyin) ?: return emptyList()
+        val cleanFallback = fallbackExpandedQuery?.let { sanitizePinyinWithSeparator(it) }
+            ?.takeIf { it != query }
+        val cacheKey = if (cleanFallback != null) "$query|$cleanFallback" else query
 
         synchronized(ramCache) {
-            ramCache[query]?.let { return it }
+            ramCache[cacheKey]?.let { return it }
         }
 
         return withContext(Dispatchers.IO) {
@@ -157,17 +161,41 @@ class CloudPinyinClient {
 
             for (host in hosts) {
                 val payload = requestEndpointHttps(host, query, maxResults)
-                if (payload != null) {
-                    val parsed = parseGoogleInputToolsResponse(payload, expectedQueryLen = query.length)
-                    if (parsed.isNotEmpty()) {
-                        if (provider == CloudProvider.AUTO) {
-                            preferGlobalFirst = (host == HOST_GOOGLE_GLOBAL)
+                val parsedRaw = if (payload != null) {
+                    parseGoogleInputToolsResponse(payload, expectedQueryLen = query.length)
+                } else {
+                    emptyList()
+                }
+                val hasFullRaw = parsedRaw.any { it.consumedLength >= query.length }
+
+                // For mixed full+initial fuzzy sentences (e.g. "wozdaonizgm"), Google often fails to
+                // segment invalid consonant clusters ("zdao"); fall back to segmented/expanded hint query!
+                val combined = if (cleanFallback != null && !hasFullRaw) {
+                    val fbPayload = requestEndpointHttps(host, cleanFallback, maxResults)
+                    val fbParsed = if (fbPayload != null) {
+                        parseGoogleInputToolsResponse(fbPayload, expectedQueryLen = cleanFallback.length).map { item ->
+                            if (item.consumedLength >= cleanFallback.length) {
+                                item.copy(consumedLength = query.length)
+                            } else {
+                                item
+                            }
                         }
-                        synchronized(ramCache) {
-                            ramCache[query] = parsed
-                        }
-                        return@withContext parsed
+                    } else {
+                        emptyList()
                     }
+                    (fbParsed + parsedRaw).distinctBy { it.text }
+                } else {
+                    parsedRaw
+                }
+
+                if (combined.isNotEmpty()) {
+                    if (provider == CloudProvider.AUTO) {
+                        preferGlobalFirst = (host == HOST_GOOGLE_GLOBAL)
+                    }
+                    synchronized(ramCache) {
+                        ramCache[cacheKey] = combined
+                    }
+                    return@withContext combined
                 }
             }
             emptyList()
@@ -190,8 +218,11 @@ class CloudPinyinClient {
             conn.instanceFollowRedirects = false
             conn.setRequestProperty("User-Agent", "Mozilla/5.0")
             conn.setRequestProperty("Accept", "application/json")
-            conn.setRequestProperty("Connection", "close")
-            if (conn.responseCode != 200) return null
+            conn.setRequestProperty("Connection", "keep-alive")
+            if (conn.responseCode != 200) {
+                runCatching { conn.errorStream?.close() }
+                return null
+            }
             BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { reader ->
                 val sb = StringBuilder(256)
                 var line = reader.readLine()
@@ -202,9 +233,8 @@ class CloudPinyinClient {
                 sb.toString()
             }
         } catch (_: Throwable) {
-            null
-        } finally {
             runCatching { conn?.disconnect() }
+            null
         }
     }
 

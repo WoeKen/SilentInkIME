@@ -22,6 +22,7 @@ internal data class WeightedWord(
 internal class DictIndexSnapshot(
     val pinyinIndex: Map<String, List<WeightedWord>>,
     val initialsIndex: Map<String, List<WeightedWord>>,
+    val mixedPinyinIndex: Map<String, List<WeightedWord>>,
     val singleLetterIndex: Map<Char, List<WeightedWord>>,
     val assocIndex: Map<String, List<WeightedWord>>,
     val validSyllables: Set<String>,
@@ -88,6 +89,7 @@ class FallbackOfflineEngine {
             File(sharedDataDir, "rime_index_v5.bin").delete()
             File(sharedDataDir, "rime_index_v6.bin").delete()
             File(sharedDataDir, "rime_index_v7.bin").delete()
+            File(sharedDataDir, "rime_index_v8.bin").delete()
         }
         val cacheFile = File(sharedDataDir, BINARY_CACHE_NAME)
 
@@ -602,7 +604,7 @@ class FallbackOfflineEngine {
             val beamSentences = beamViterbiDecode(
                 snap = snap,
                 query = query,
-                beamWidth = 6,
+                beamWidth = if (cleanlySegmentable) 6 else 8,
                 prevContext = prevContext,
                 applyLearnedBoost = applyLearnedBoost,
             )
@@ -635,7 +637,8 @@ class FallbackOfflineEngine {
             } else {
                 // 1. Prioritize spatial border repairs first when literal input isn't cleanly segmentable
                 spatialRepairs.take(2).forEach { sp -> addUnique(sp.text, "", rawBufferLen) }
-                beamSentences.take(1).forEach { sent ->
+                // 2. Surface top 3 mixed full+initial fuzzy sentence decodings (e.g. "wozdaonizgm" -> 我知道你在干什么 / 我知道你在干嘛)
+                beamSentences.take(3).forEach { sent ->
                     addUnique(sent.text, "", rawBufferLen)
                 }
                 for (repaired in generateTypoRepairs(snap, query)) {
@@ -644,7 +647,7 @@ class FallbackOfflineEngine {
                         addUnique(sent.text, "", rawBufferLen)
                     }
                 }
-                beamSentences.drop(1).take(1).forEach { sent ->
+                beamSentences.drop(3).take(2).forEach { sent ->
                     addUnique(sent.text, "", rawBufferLen)
                 }
             }
@@ -953,6 +956,15 @@ class FallbackOfflineEngine {
                 val spanLen = j - i
 
                 var matches: List<WeightedWord>? = snap.pinyinIndex[sub]?.take(3)
+                var isMixedAbbrev = false
+                // Mixed full+initial word lookup (e.g. "zdao" -> 知道, "sme" -> 什么, "jtian" -> 今天, "myou" -> 没有)
+                if (matches.isNullOrEmpty() && spanLen in 3..10 && sub !in snap.validSyllables) {
+                    val mixedHits = snap.mixedPinyinIndex[sub]?.take(4)
+                    if (!mixedHits.isNullOrEmpty()) {
+                        matches = mixedHits
+                        isMixedAbbrev = true
+                    }
+                }
                 // Seamless Mixed Chinese-English sentence decoding (e.g. "woqugithubkan" -> "我去GitHub看")
                 if (matches.isNullOrEmpty() && spanLen in 2..12 && sub !in snap.validSyllables) {
                     mixedEnglishCasingMap[sub]?.let { enTerm ->
@@ -974,7 +986,7 @@ class FallbackOfflineEngine {
 
                 var isInitialTransition = false
                 if (matches.isNullOrEmpty() && spanLen in 2..4) {
-                    val hit = snap.initialsIndex[sub]?.take(3)
+                    val hit = snap.initialsIndex[sub]?.take(6)
                     if (!hit.isNullOrEmpty()) {
                         matches = hit
                         isInitialTransition = true
@@ -990,7 +1002,7 @@ class FallbackOfflineEngine {
                     }
                 }
                 if (matches.isNullOrEmpty() && spanLen == 1) {
-                    val hit = snap.singleLetterIndex[sub[0]]?.filter { it.text.length == 1 }?.take(2)
+                    val hit = snap.singleLetterIndex[sub[0]]?.filter { it.text.length == 1 }?.take(4)
                     if (!hit.isNullOrEmpty()) {
                         matches = hit
                         isSingleInitial = true
@@ -1005,6 +1017,7 @@ class FallbackOfflineEngine {
                         weight = cand.weight,
                         isInitial = isInitialTransition,
                         isSingleInitial = isSingleInitial,
+                        isMixedAbbrev = isMixedAbbrev,
                     )
 
                     for (prev in currStates) {
@@ -1107,6 +1120,7 @@ class FallbackOfflineEngine {
         weight: Int,
         isInitial: Boolean,
         isSingleInitial: Boolean,
+        isMixedAbbrev: Boolean = false,
     ): Double {
         val w = weight.coerceAtLeast(1).toDouble()
         val baseLogP = when {
@@ -1116,8 +1130,10 @@ class FallbackOfflineEngine {
         }
         val boundaryPenalty = when {
             isSingleInitial -> -6.8
+            isMixedAbbrev -> -2.0
             isInitial && word.length == 4 -> -2.8
-            isInitial -> -4.2
+            isInitial && word.length == 3 -> -3.1
+            isInitial -> -3.8
             word.length == 1 -> -3.1
             word.length == 2 -> -1.6
             word.length == 4 -> -0.35
@@ -1268,6 +1284,73 @@ class FallbackOfflineEngine {
             val consumeFirst = (firstSeg.length + 1).coerceAtMost(rawBufferLen)
             snap.pinyinIndex[firstSeg]?.take(8)?.forEach { addUnique(it.text, consumeFirst) }
         }
+    }
+
+    /**
+     * Builds an expanded/segmented cloud fallback query for mixed full-pinyin + initial fuzzy sentences
+     * (e.g. "wozdaonizgm" -> "wozhidaonizaiganshenme", "woxzaizchif" -> "wo'xianzai'z'chi'f")
+     * when the raw query is not cleanly segmentable into valid full syllables.
+     */
+    fun resolveExpandedCloudFallbackQuery(buffer: String, schema: InputSchema): String? {
+        if (schema != InputSchema.PINYIN_26) return null
+        val lower = buffer.lowercase()
+        if (lower.length !in 5..36 || !lower.all { it in 'a'..'z' }) return null
+        val snap = index
+        if (isCleanlySegmentable(snap, lower)) return null
+
+        val parts = ArrayList<String>(12)
+        var i = 0
+        val n = lower.length
+        var changed = false
+        while (i < n) {
+            // 1. Check unambiguous mixed-abbreviation expansions first (longest span 6..3)
+            var matchedExpansion: String? = null
+            var matchedLen = 0
+            val maxExpLen = minOf(6, n - i)
+            for (len in maxExpLen downTo 3) {
+                val sub = lower.substring(i, i + len)
+                val exp = mixedCloudExpansions[sub]
+                if (exp != null) {
+                    matchedExpansion = exp
+                    matchedLen = len
+                    break
+                }
+            }
+            if (matchedExpansion != null) {
+                parts.add(matchedExpansion)
+                i += matchedLen
+                changed = true
+                continue
+            }
+
+            // 2. Match longest valid full pinyin syllable (length 6..2, or single-vowel syllable)
+            var matchedSyl: String? = null
+            val maxSylLen = minOf(6, n - i)
+            for (len in maxSylLen downTo 2) {
+                val sub = lower.substring(i, i + len)
+                if (sub in snap.validSyllables) {
+                    // Avoid greedily swallowing the start of a known mixed-abbreviation (e.g., "woz" shouldn't swallow 'z')
+                    matchedSyl = sub
+                    break
+                }
+            }
+            if (matchedSyl != null) {
+                parts.add(matchedSyl)
+                i += matchedSyl.length
+            } else {
+                // Isolated consonant initial -> keep as explicit apostrophe-separated initial
+                parts.add(lower.substring(i, i + 1))
+                i += 1
+                changed = true
+            }
+        }
+        if (!changed || parts.isEmpty()) return null
+        val joined = if (parts.all { it.length >= 2 }) {
+            parts.joinToString("")
+        } else {
+            parts.joinToString("'")
+        }
+        return joined.takeIf { it != lower && it.length in 3..48 }
     }
 
     /** Resolves the highest-scoring full pinyin string for T9 digits or Shuangpin so Cloud Pinyin works seamlessly across all Chinese layouts! */
@@ -1594,6 +1677,7 @@ class FallbackOfflineEngine {
     private fun parseAllRawDictionaries(sharedDataDir: File, cacheFile: File): DictIndexSnapshot? {
         val pyRaw = HashMap<String, MutableList<WeightedWord>>(90_000)
         val initRaw = HashMap<String, MutableList<WeightedWord>>(24_000)
+        val mixedRaw = HashMap<String, MutableList<WeightedWord>>(28_000)
         val singleLetterRaw = HashMap<Char, MutableList<WeightedWord>>(32)
         val assocRaw = HashMap<String, MutableList<WeightedWord>>(16_000)
         val sylSet = HashSet<String>(512)
@@ -1606,26 +1690,27 @@ class FallbackOfflineEngine {
         var count = 0
         val file8105 = File(cnDir, "8105.dict.yaml")
         if (file8105.exists()) {
-            count += parseChineseRimeDict(file8105, minWeight = 0, isCore = true, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
+            count += parseChineseRimeDict(file8105, minWeight = 0, isCore = true, pyRaw, initRaw, mixedRaw, singleLetterRaw, assocRaw, sylSet)
         }
         val fileBase = File(cnDir, "base.dict.yaml")
         if (fileBase.exists()) {
-            count += parseChineseRimeDict(fileBase, minWeight = 350, isCore = true, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
+            count += parseChineseRimeDict(fileBase, minWeight = 350, isCore = true, pyRaw, initRaw, mixedRaw, singleLetterRaw, assocRaw, sylSet)
         }
         val fileOthers = File(cnDir, "others.dict.yaml")
         if (fileOthers.exists()) {
-            count += parseChineseRimeDict(fileOthers, minWeight = 0, isCore = true, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
+            count += parseChineseRimeDict(fileOthers, minWeight = 0, isCore = true, pyRaw, initRaw, mixedRaw, singleLetterRaw, assocRaw, sylSet)
         }
         // Deep A-to-Z modern vocabulary from ext.dict.yaml (3-5 char pure-CJK non-duplicate phrases: places, pop culture, idioms, tech)
         val fileExt = File(cnDir, "ext.dict.yaml")
         if (fileExt.exists()) {
-            count += parseChineseRimeDict(fileExt, minWeight = 0, isCore = false, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
+            count += parseChineseRimeDict(fileExt, minWeight = 0, isCore = false, pyRaw, initRaw, mixedRaw, singleLetterRaw, assocRaw, sylSet)
         }
         // Merge curated literary idioms, folk sayings, proverbs & high-frequency colloquial sentences
-        count += mergeCuratedChinesePack(pyRaw, initRaw, assocRaw)
+        count += mergeCuratedChinesePack(pyRaw, initRaw, mixedRaw, assocRaw)
+        mergeSpokenShorthandAliases(initRaw, mixedRaw)
         customDir.listFiles()?.forEach { file ->
             if (file.isFile && (file.name.endsWith(".dict.yaml") || file.name.endsWith(".txt"))) {
-                count += parseChineseRimeDict(file, minWeight = 0, isCore = true, pyRaw, initRaw, singleLetterRaw, assocRaw, sylSet)
+                count += parseChineseRimeDict(file, minWeight = 0, isCore = true, pyRaw, initRaw, mixedRaw, singleLetterRaw, assocRaw, sylSet)
             }
         }
         val enFile = File(enDir, "en.dict.yaml")
@@ -1644,9 +1729,17 @@ class FallbackOfflineEngine {
         val initFinal = HashMap<String, List<WeightedWord>>(initRaw.size)
         for ((k, list) in initRaw) {
             list.sortByDescending { it.weight }
-            initFinal[k] = list.distinctBy { it.text }.take(6)
+            initFinal[k] = list.distinctBy { it.text }.take(8)
         }
         initRaw.clear()
+
+        val mixedFinal = HashMap<String, List<WeightedWord>>(mixedRaw.size)
+        for ((k, list) in mixedRaw) {
+            if (k in sylSet) continue
+            list.sortByDescending { it.weight }
+            mixedFinal[k] = list.distinctBy { it.text }.take(4)
+        }
+        mixedRaw.clear()
 
         val singleLetterFinal = HashMap<Char, List<WeightedWord>>(32)
         for ((ch, list) in singleLetterRaw) {
@@ -1668,6 +1761,7 @@ class FallbackOfflineEngine {
         val snap = DictIndexSnapshot(
             pinyinIndex = pyFinal,
             initialsIndex = initFinal,
+            mixedPinyinIndex = mixedFinal,
             singleLetterIndex = singleLetterFinal,
             assocIndex = assocFinal,
             validSyllables = sylSet,
@@ -1678,12 +1772,115 @@ class FallbackOfflineEngine {
         return snap
     }
 
+    private fun indexMixedWordAbbreviations(
+        word: String,
+        syllables: List<String>,
+        weight: Int,
+        mixedMap: HashMap<String, MutableList<WeightedWord>>,
+    ) {
+        if (syllables.size == 2 && syllables[0].isNotEmpty() && syllables[1].isNotEmpty()) {
+            val s1 = syllables[0]
+            val s2 = syllables[1]
+            // Form 1: c1 + s2 (e.g. "zdao" -> 知道, "sme" -> 什么, "jtian" -> 今天)
+            if (s1.length >= 2 && s2.length >= 2) {
+                val k1 = s1[0] + s2
+                if (k1.length in 3..9) {
+                    mixedMap.getOrPut(k1) { ArrayList(3) }.add(WeightedWord(word, weight))
+                }
+                if (s1.length >= 3 && (s1.startsWith("zh") || s1.startsWith("ch") || s1.startsWith("sh"))) {
+                    val k1d = s1.substring(0, 2) + s2
+                    if (k1d.length in 4..10) {
+                        mixedMap.getOrPut(k1d) { ArrayList(3) }.add(WeightedWord(word, weight))
+                    }
+                }
+            }
+            // Form 2: s1 + c2 (e.g. "zhid" -> 知道, "shenm" -> 什么, "jint" -> 今天)
+            if (s1.length >= 2 && s2.length >= 2) {
+                val k2 = s1 + s2[0]
+                if (k2.length in 3..9) {
+                    mixedMap.getOrPut(k2) { ArrayList(3) }.add(WeightedWord(word, weight))
+                }
+            }
+        } else if (syllables.size == 3 && syllables.all { it.isNotEmpty() }) {
+            val s1 = syllables[0]
+            val s2 = syllables[1]
+            val s3 = syllables[2]
+            // e.g. "bzdao" -> 不知道, "wsme" -> 为什么, "gsme" -> 干什么
+            if (s3.length >= 2) {
+                val kA = "${s1[0]}${s2[0]}$s3"
+                if (kA.length in 4..10) {
+                    mixedMap.getOrPut(kA) { ArrayList(3) }.add(WeightedWord(word, weight))
+                }
+            }
+            // e.g. "buzd" -> 不知道, "weism" -> 为什么, "zaigm" -> 在干嘛
+            if (s1.length >= 2) {
+                val kB = "$s1${s2[0]}${s3[0]}"
+                if (kB.length in 4..10) {
+                    mixedMap.getOrPut(kB) { ArrayList(3) }.add(WeightedWord(word, weight))
+                }
+            }
+        }
+    }
+
+    private fun mergeSpokenShorthandAliases(
+        initMap: HashMap<String, MutableList<WeightedWord>>,
+        mixedMap: HashMap<String, MutableList<WeightedWord>>,
+    ) {
+        // Align weights with base.dict.yaml high-frequency spoken words (~1M-2.2M) so colloquial
+        // shorthands survive top-K pruning and enter Bigram sentence scoring cleanly.
+        val spokenInitials = mapOf(
+            "gm" to listOf(WeightedWord("干嘛", 1_900_000), WeightedWord("干吗", 1_800_000), WeightedWord("干什么", 1_850_000)),
+            "gsm" to listOf(WeightedWord("干什么", 2_200_000)),
+            "zgm" to listOf(WeightedWord("在干什么", 2_200_000), WeightedWord("在干嘛", 2_100_000), WeightedWord("在干吗", 2_000_000)),
+            "zgsm" to listOf(WeightedWord("在干什么", 2_300_000)),
+            "wzd" to listOf(WeightedWord("我知道", 2_100_000)),
+            "nzd" to listOf(WeightedWord("你知道", 2_100_000)),
+            "bzd" to listOf(WeightedWord("不知道", 2_200_000)),
+            "wsm" to listOf(WeightedWord("为什么", 2_200_000)),
+            "sm" to listOf(WeightedWord("什么", 2_100_000)),
+            "zm" to listOf(WeightedWord("怎么", 2_100_000)),
+            "zml" to listOf(WeightedWord("怎么了", 1_900_000)),
+            "zmy" to listOf(WeightedWord("怎么样", 1_900_000)),
+            "ms" to listOf(WeightedWord("没事", 1_700_000)),
+            "my" to listOf(WeightedWord("没有", 2_000_000)),
+            "ky" to listOf(WeightedWord("可以", 2_000_000)),
+            "xz" to listOf(WeightedWord("现在", 2_000_000)),
+            "mt" to listOf(WeightedWord("明天", 1_900_000)),
+            "sj" to listOf(WeightedWord("时间", 1_950_000), WeightedWord("手机", 1_900_000)),
+            "cf" to listOf(WeightedWord("吃饭", 1_900_000)),
+            "bh" to listOf(WeightedWord("不回", 1_700_000), WeightedWord("不好", 1_650_000), WeightedWord("不会", 1_600_000)),
+        )
+        spokenInitials.forEach { (k, list) ->
+            initMap.getOrPut(k) { ArrayList(4) }.addAll(list)
+        }
+        val spokenMixed = mapOf(
+            "zdao" to listOf(WeightedWord("知道", 2_200_000)),
+            "zhdao" to listOf(WeightedWord("知道", 2_200_000)),
+            "zhid" to listOf(WeightedWord("知道", 2_100_000)),
+            "bzdao" to listOf(WeightedWord("不知道", 2_200_000)),
+            "sme" to listOf(WeightedWord("什么", 2_100_000)),
+            "shme" to listOf(WeightedWord("什么", 2_100_000)),
+            "zme" to listOf(WeightedWord("怎么", 2_100_000)),
+            "jtian" to listOf(WeightedWord("今天", 2_000_000)),
+            "mtian" to listOf(WeightedWord("明天", 2_000_000)),
+            "myou" to listOf(WeightedWord("没有", 2_100_000)),
+            "xzai" to listOf(WeightedWord("现在", 2_100_000)),
+            "chif" to listOf(WeightedWord("吃饭", 1_950_000)),
+            "cfan" to listOf(WeightedWord("吃饭", 1_950_000)),
+            "zaigm" to listOf(WeightedWord("在干嘛", 2_100_000), WeightedWord("在干什么", 2_150_000)),
+        )
+        spokenMixed.forEach { (k, list) ->
+            mixedMap.getOrPut(k) { ArrayList(3) }.addAll(list)
+        }
+    }
+
     private fun parseChineseRimeDict(
         file: File,
         minWeight: Int,
         isCore: Boolean,
         pyMap: HashMap<String, MutableList<WeightedWord>>,
         initMap: HashMap<String, MutableList<WeightedWord>>,
+        mixedMap: HashMap<String, MutableList<WeightedWord>>,
         singleLetterMap: HashMap<Char, MutableList<WeightedWord>>,
         assocMap: HashMap<String, MutableList<WeightedWord>>,
         sylSet: HashSet<String>,
@@ -1731,6 +1928,9 @@ class FallbackOfflineEngine {
                     }
                     if (word.length == 2 && weight >= 120_000 && initials.isNotEmpty()) {
                         singleLetterMap.getOrPut(initials[0]) { ArrayList(16) }.add(WeightedWord(word, weight))
+                    }
+                    if ((syllables.size == 2 && weight >= 8_000) || (syllables.size == 3 && weight >= 15_000)) {
+                        indexMixedWordAbbreviations(word, syllables, weight, mixedMap)
                     }
                 }
 
@@ -1780,6 +1980,7 @@ class FallbackOfflineEngine {
     private fun mergeCuratedChinesePack(
         pyMap: HashMap<String, MutableList<WeightedWord>>,
         initMap: HashMap<String, MutableList<WeightedWord>>,
+        mixedMap: HashMap<String, MutableList<WeightedWord>>,
         assocMap: HashMap<String, MutableList<WeightedWord>>,
     ): Int {
         var added = 0
@@ -1789,6 +1990,9 @@ class FallbackOfflineEngine {
             if (compactKey.isNotEmpty() && compactKey.length <= 32) {
                 pyMap.getOrPut(compactKey) { ArrayList(2) }.add(WeightedWord(entry.text, entry.weight))
                 added++
+            }
+            if (syllables.size in 2..3) {
+                indexMixedWordAbbreviations(entry.text, syllables, entry.weight, mixedMap)
             }
             if (syllables.size in 3..8) {
                 val initials = buildString(syllables.size) { syllables.forEach { append(it[0]) } }
@@ -1888,6 +2092,16 @@ class FallbackOfflineEngine {
                 }
             }
 
+            out.writeInt(snap.mixedPinyinIndex.size)
+            for ((k, list) in snap.mixedPinyinIndex) {
+                out.writeUTF(k)
+                out.writeShort(list.size)
+                for (item in list) {
+                    out.writeUTF(item.text)
+                    out.writeInt(item.weight)
+                }
+            }
+
             out.writeInt(snap.singleLetterIndex.size)
             for ((ch, list) in snap.singleLetterIndex) {
                 out.writeChar(ch.code)
@@ -1946,6 +2160,16 @@ class FallbackOfflineEngine {
                 initMap[k] = list
             }
 
+            val mixedCount = inp.readInt()
+            val mixedMap = HashMap<String, List<WeightedWord>>(mixedCount)
+            repeat(mixedCount) {
+                val k = inp.readUTF()
+                val n = inp.readUnsignedShort()
+                val list = ArrayList<WeightedWord>(n)
+                repeat(n) { list.add(WeightedWord(inp.readUTF(), inp.readInt())) }
+                mixedMap[k] = list
+            }
+
             val singleCount = inp.readInt()
             val singleMap = HashMap<Char, List<WeightedWord>>(singleCount)
             repeat(singleCount) {
@@ -1972,7 +2196,7 @@ class FallbackOfflineEngine {
                 enList.add(inp.readUTF())
                 total++
             }
-            DictIndexSnapshot(pyMap, initMap, singleMap, assocMap, sylSet, enList, total)
+            DictIndexSnapshot(pyMap, initMap, mixedMap, singleMap, assocMap, sylSet, enList, total)
         }
     }.getOrNull()
 
@@ -2033,7 +2257,8 @@ class FallbackOfflineEngine {
             val baseW = if (isSingleChar) 10_000_000 else 500_000
             pyMap[py] = list.mapIndexed { idx, w -> WeightedWord(w, (baseW / (idx + 1)).coerceAtLeast(100)) }
         }
-        val initMap = mapOf(
+        val initMutable = HashMap<String, MutableList<WeightedWord>>()
+        mapOf(
             "nh" to listOf(WeightedWord("你好", 450_000)),
             "ys" to listOf(WeightedWord("隐私", 450_000)),
             "aq" to listOf(WeightedWord("安全", 450_000)),
@@ -2044,7 +2269,11 @@ class FallbackOfflineEngine {
             "sj" to listOf(WeightedWord("手机", 480_000)),
             "zw" to listOf(WeightedWord("中文", 450_000)),
             "wm" to listOf(WeightedWord("我们", 500_000)),
-        )
+        ).forEach { (k, v) -> initMutable[k] = v.toMutableList() }
+        val mixedMutable = HashMap<String, MutableList<WeightedWord>>()
+        mergeSpokenShorthandAliases(initMutable, mixedMutable)
+        val initMap = initMutable.mapValues { (_, list) -> list.sortedByDescending { it.weight }.distinctBy { it.text } }
+        val mixedMap = mixedMutable.mapValues { (_, list) -> list.sortedByDescending { it.weight }.distinctBy { it.text } }
         val singleLetterMap = mapOf(
             'w' to listOf(WeightedWord("我", 29_000_000), WeightedWord("我们", 500_000)),
             'n' to listOf(WeightedWord("你", 14_000_000), WeightedWord("你好", 350_000)),
@@ -2084,6 +2313,7 @@ class FallbackOfflineEngine {
         return DictIndexSnapshot(
             pinyinIndex = pyMap,
             initialsIndex = initMap,
+            mixedPinyinIndex = mixedMap,
             singleLetterIndex = singleLetterMap,
             assocIndex = mergedAssoc,
             validSyllables = sylSet,
@@ -2175,8 +2405,36 @@ class FallbackOfflineEngine {
         'x' to "ie", 'c' to "iao", 'v' to "ui", 'b' to "ou", 'n' to "in", 'm' to "ian",
     )
 
+    private val mixedCloudExpansions: Map<String, String> = mapOf(
+        "zdao" to "zhidao",
+        "zhdao" to "zhidao",
+        "zhid" to "zhidao",
+        "bzdao" to "buzhidao",
+        "zgm" to "zaiganshenme",
+        "zgsm" to "zaiganshenme",
+        "zaigm" to "zaiganma",
+        "gsm" to "ganshenme",
+        "sme" to "shenme",
+        "shme" to "shenme",
+        "zme" to "zenme",
+        "wsme" to "weishenme",
+        "jtian" to "jintian",
+        "mtian" to "mingtian",
+        "myou" to "meiyou",
+        "xzai" to "xianzai",
+        "kyi" to "keyi",
+        "xhuan" to "xihuan",
+        "cfan" to "chifan",
+        "chif" to "chifan",
+        "sjian" to "shijian",
+        "dshi" to "danshi",
+        "ywei" to "yinwei",
+        "syi" to "suoyi",
+        "rguo" to "ruguo",
+    )
+
     companion object {
-        private const val BINARY_CACHE_NAME = "rime_index_v8.bin"
-        private const val BINARY_CACHE_MAGIC = 0x53494B38 // "SIK8"
+        private const val BINARY_CACHE_NAME = "rime_index_v9.bin"
+        private const val BINARY_CACHE_MAGIC = 0x53494B39 // "SIK9"
     }
 }
