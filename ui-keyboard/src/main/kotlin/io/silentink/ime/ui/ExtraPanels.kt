@@ -73,11 +73,9 @@ fun MoreToolsPanel(
         }
     }
 
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(if (isLandscape) 160.dp else 216.dp)
+            .fillMaxSize()
             .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -228,11 +226,9 @@ fun ExpandedCandidatesPanel(
         else -> 3
     }
 
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(if (isLandscape) 168.dp else 228.dp)
+            .fillMaxSize()
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -315,8 +311,6 @@ fun StandardNumberPad(
     onSwitchToStandardKeyboard: () -> Unit,
 ) {
     val radius = RoundedCornerShape(8.dp)
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val totalHeight = if (isLandscape) 168.dp else 218.dp
     val sideOperators = remember { listOf("+", "-", "*", "/", "=", "(", ")", "%", ":", "@", "#", "￥") }
     val digitRows = remember {
         listOf(
@@ -328,8 +322,7 @@ fun StandardNumberPad(
 
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(totalHeight)
+            .fillMaxSize()
             .padding(horizontal = 5.dp, vertical = 5.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
@@ -534,7 +527,7 @@ fun RandomizedPasswordNumpad(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
+            .fillMaxSize()
             .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -569,7 +562,7 @@ fun RandomizedPasswordNumpad(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
+                    .weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 for (col in 0 until 3) {
@@ -593,7 +586,7 @@ fun RandomizedPasswordNumpad(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp),
+                .weight(1f),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Box(

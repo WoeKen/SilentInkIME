@@ -47,14 +47,10 @@ fun TranslateAndAiPanel(
     palette: KeyboardPalette,
     onAction: (KeyboardAction) -> Unit,
 ) {
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
-    val panelHeight = if (isLandscape) 168.dp else 218.dp
-
     if (state.blockedByPassword) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(panelHeight)
+                .fillMaxSize()
                 .padding(16.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -79,8 +75,7 @@ fun TranslateAndAiPanel(
     if (state.requiresSensitiveUnlock) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(panelHeight)
+                .fillMaxSize()
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -175,8 +170,7 @@ fun TranslateAndAiPanel(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(panelHeight)
+            .fillMaxSize()
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {

@@ -88,11 +88,6 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 @Composable
-private fun adaptivePanelHeight(): androidx.compose.ui.unit.Dp {
-    return if (LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE) 164.dp else 216.dp
-}
-
-@Composable
 fun ClipboardPanel(
     entries: List<ClipboardEntry>,
     customPhrases: Map<String, List<String>> = emptyMap(),
@@ -108,8 +103,7 @@ fun ClipboardPanel(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(adaptivePanelHeight())
+            .fillMaxSize()
             .padding(8.dp),
     ) {
         Row(
@@ -354,8 +348,7 @@ fun EmojiAndSymbolsPanel(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(adaptivePanelHeight())
+            .fillMaxSize()
             .padding(6.dp),
     ) {
         Row(
@@ -448,8 +441,7 @@ fun TextEditPanel(
     val radius = RoundedCornerShape(8.dp)
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(adaptivePanelHeight())
+            .fillMaxSize()
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -641,8 +633,7 @@ fun OfflineVoicePanel(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(adaptivePanelHeight())
+            .fillMaxSize()
             .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
@@ -885,8 +876,7 @@ fun OfflineHandwritingPanel(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(adaptivePanelHeight())
+            .fillMaxSize()
             .padding(6.dp),
     ) {
         // Candidate strip for recognized handwritten characters / phrases
@@ -1138,8 +1128,7 @@ fun SchemaAndModePickerPanel(
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(adaptivePanelHeight())
+            .fillMaxSize()
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {

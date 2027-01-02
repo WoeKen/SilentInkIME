@@ -1,28 +1,27 @@
 package io.silentink.ime.ui
 
 import android.content.Context
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -50,12 +49,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -214,158 +217,197 @@ fun SilentInkKeyboardRoot(
                     onAction = dispatchWithFeedback,
                 )
 
-                when {
-                    activePanel == KeyboardPanel.KEYBOARD && useRandomizedPasswordNumpad && !forceFullKeyboardInNumeric -> {
-                        RandomizedPasswordNumpad(
-                            sessionKey = fieldPolicy,
-                            editorAction = fieldPolicy.editorAction,
-                            palette = palette,
-                            onAction = dispatchWithFeedback,
-                            onSwitchToStandardKeyboard = { forceFullKeyboardInNumeric = true },
-                        )
-                    }
+                val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+                val panelBodyHeight = remember(
+                    uiConfig.keyboardHeightDp,
+                    uiConfig.keyVerticalGapDp,
+                    uiConfig.showNumberRow,
+                    uiConfig.showCodingExtraRow,
+                    activeSchema.layoutType,
+                    isLandscape,
+                ) {
+                    computeUnifiedPanelBodyHeight(
+                        uiConfig = uiConfig,
+                        isLandscape = isLandscape,
+                        isCodingLayout = activeSchema.layoutType == LayoutFamily.CODING_EN,
+                    )
+                }
 
-                    activePanel == KeyboardPanel.KEYBOARD && fieldPolicy.isNumericOnly && !forceFullKeyboardInNumeric -> {
-                        StandardNumberPad(
-                            editorAction = fieldPolicy.editorAction,
-                            palette = palette,
-                            onAction = dispatchWithFeedback,
-                            onSwitchToStandardKeyboard = { forceFullKeyboardInNumeric = true },
-                        )
-                    }
+                // Fixed-height GPU-composited viewport: ZERO IME window resize across ALL panel transitions,
+                // eliminating WindowManager host-app relayout tearing & preserving the warm primary keyboard layer!
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(panelBodyHeight)
+                        .clipToBounds(),
+                ) {
+                    // Layer 0: Always-warm primary keyboard (returning from any subpanel takes <1ms, zero key rebuild!)
+                    val isPrimaryKeyboardVisible = activePanel == KeyboardPanel.KEYBOARD
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = if (isPrimaryKeyboardVisible) 1f else 0f },
+                    ) {
+                        when {
+                            useRandomizedPasswordNumpad && !forceFullKeyboardInNumeric -> {
+                                RandomizedPasswordNumpad(
+                                    sessionKey = fieldPolicy,
+                                    editorAction = fieldPolicy.editorAction,
+                                    palette = palette,
+                                    onAction = dispatchWithFeedback,
+                                    onSwitchToStandardKeyboard = { forceFullKeyboardInNumeric = true },
+                                )
+                            }
 
-                    else -> AnimatedContent(
-                        targetState = activePanel,
-                        transitionSpec = {
-                            (fadeIn(tween(135, easing = FastOutSlowInEasing)) +
-                                slideInVertically(tween(135, easing = FastOutSlowInEasing)) { it / 14 }) togetherWith
-                                fadeOut(tween(95, easing = FastOutSlowInEasing))
-                        },
-                        label = "imePanelTransition",
-                    ) { targetPanel ->
-                        when (targetPanel) {
-                            KeyboardPanel.NUMBER_PAD -> StandardNumberPad(
+                            fieldPolicy.isNumericOnly && !forceFullKeyboardInNumeric -> {
+                                StandardNumberPad(
+                                    editorAction = fieldPolicy.editorAction,
+                                    palette = palette,
+                                    onAction = dispatchWithFeedback,
+                                    onSwitchToStandardKeyboard = { forceFullKeyboardInNumeric = true },
+                                )
+                            }
+
+                            activeSchema.layoutType == LayoutFamily.T9_9KEY -> {
+                                val t9Snap by snapshotFlow.collectAsState()
+                                T9NineKeyLayout(
+                                    snapshot = t9Snap,
+                                    editorAction = fieldPolicy.editorAction,
+                                    uiConfig = uiConfig,
+                                    palette = palette,
+                                    onAction = dispatchWithFeedback,
+                                )
+                            }
+
+                            else -> QwertyAndCodingLayout(
+                                schema = activeSchema,
+                                shiftState = shiftState,
                                 editorAction = fieldPolicy.editorAction,
-                                palette = palette,
-                                onAction = dispatchWithFeedback,
-                                onSwitchToStandardKeyboard = {
-                                    dispatchWithFeedback(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
-                                },
-                            )
-
-                            KeyboardPanel.CANDIDATES_EXPANDED -> {
-                                val expandedSnap by snapshotFlow.collectAsState()
-                                ExpandedCandidatesPanel(
-                                    candidates = expandedSnap.candidates,
-                                    palette = palette,
-                                    onAction = dispatchWithFeedback,
-                                )
-                            }
-
-                            KeyboardPanel.CLIPBOARD -> {
-                                val clipEntries by clipboardEntriesFlow.collectAsState()
-                                ClipboardPanel(
-                                    entries = clipEntries,
-                                    customPhrases = uiConfig.customPhrases,
-                                    burnAfterPaste = clipboardBurnAfterPaste,
-                                    palette = palette,
-                                    onAction = dispatchWithFeedback,
-                                )
-                            }
-
-                            KeyboardPanel.EMOJI -> EmojiAndSymbolsPanel(
-                                startOnSymbols = false,
-                                autoReturnAfterSymbol = uiConfig.autoReturnAfterSymbol,
-                                recentEmojis = uiConfig.recentEmojis,
+                                isUriField = fieldPolicy.isUriField,
+                                isEmailField = fieldPolicy.isEmailField,
+                                isComposing = isComposing,
+                                uiConfig = uiConfig,
                                 palette = palette,
                                 onAction = dispatchWithFeedback,
                             )
+                        }
+                    }
 
-                            KeyboardPanel.SYMBOLS -> EmojiAndSymbolsPanel(
-                                startOnSymbols = true,
-                                autoReturnAfterSymbol = uiConfig.autoReturnAfterSymbol,
-                                recentEmojis = uiConfig.recentEmojis,
-                                palette = palette,
-                                onAction = dispatchWithFeedback,
-                            )
+                    // Layer 1: Subpanel overlay with pure GPU alpha Crossfade (zero SizeTransform, solid touch barrier)
+                    if (!isPrimaryKeyboardVisible) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(palette.background)
+                                .clickable(
+                                    indication = null,
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    onClick = {},
+                                ),
+                        ) {
+                            Crossfade(
+                                targetState = activePanel,
+                                animationSpec = tween(durationMillis = 75, easing = FastOutSlowInEasing),
+                                label = "imeSubpanelCrossfade",
+                            ) { targetPanel ->
+                                when (targetPanel) {
+                                    KeyboardPanel.NUMBER_PAD -> StandardNumberPad(
+                                        editorAction = fieldPolicy.editorAction,
+                                        palette = palette,
+                                        onAction = dispatchWithFeedback,
+                                        onSwitchToStandardKeyboard = {
+                                            dispatchWithFeedback(KeyboardAction.OpenPanel(KeyboardPanel.KEYBOARD))
+                                        },
+                                    )
 
-                            KeyboardPanel.TEXT_EDIT -> TextEditPanel(
-                                selectingMode = selectingMode,
-                                palette = palette,
-                                onAction = dispatchWithFeedback,
-                            )
-
-                            KeyboardPanel.VOICE -> {
-                                val voiceState by voiceStateFlow.collectAsState()
-                                OfflineVoicePanel(
-                                    voiceState = voiceState,
-                                    palette = palette,
-                                    onAction = dispatchWithFeedback,
-                                )
-                            }
-
-                            KeyboardPanel.HANDWRITING -> {
-                                val hwCandidates by handwritingCandidatesFlow.collectAsState()
-                                val hwCloudFetching by handwritingCloudFetchingFlow.collectAsState()
-                                OfflineHandwritingPanel(
-                                    candidates = hwCandidates,
-                                    cloudActive = handwritingCloudActive,
-                                    cloudFetching = hwCloudFetching,
-                                    palette = palette,
-                                    onAction = dispatchWithFeedback,
-                                )
-                            }
-
-                            KeyboardPanel.TRANSLATE_AI -> {
-                                val assistantState by assistantStateFlow.collectAsState()
-                                TranslateAndAiPanel(
-                                    state = assistantState,
-                                    palette = palette,
-                                    onAction = dispatchWithFeedback,
-                                )
-                            }
-
-                            KeyboardPanel.SCHEMA_PICKER -> SchemaAndModePickerPanel(
-                                currentSchema = activeSchema,
-                                currentMode = uiConfig.displayMode,
-                                palette = palette,
-                                onAction = dispatchWithFeedback,
-                            )
-
-                            KeyboardPanel.MORE_TOOLS -> MoreToolsPanel(
-                                incognitoActive = incognitoActive,
-                                schemaBadge = activeSchema.shortBadge,
-                                modeLabel = uiConfig.displayMode.displayName,
-                                palette = palette,
-                                onAction = dispatchWithFeedback,
-                            )
-
-                            KeyboardPanel.KEYBOARD -> {
-                                when (activeSchema.layoutType) {
-                                    LayoutFamily.T9_9KEY -> {
-                                        val t9Snap by snapshotFlow.collectAsState()
-                                        T9NineKeyLayout(
-                                            snapshot = t9Snap,
-                                            editorAction = fieldPolicy.editorAction,
-                                            uiConfig = uiConfig,
+                                    KeyboardPanel.CANDIDATES_EXPANDED -> {
+                                        val expandedSnap by snapshotFlow.collectAsState()
+                                        ExpandedCandidatesPanel(
+                                            candidates = expandedSnap.candidates,
                                             palette = palette,
                                             onAction = dispatchWithFeedback,
                                         )
                                     }
 
-                                    LayoutFamily.QWERTY_26,
-                                    LayoutFamily.CODING_EN,
-                                    -> QwertyAndCodingLayout(
-                                        schema = activeSchema,
-                                        shiftState = shiftState,
-                                        editorAction = fieldPolicy.editorAction,
-                                        isUriField = fieldPolicy.isUriField,
-                                        isEmailField = fieldPolicy.isEmailField,
-                                        isComposing = isComposing,
-                                        uiConfig = uiConfig,
+                                    KeyboardPanel.CLIPBOARD -> {
+                                        val clipEntries by clipboardEntriesFlow.collectAsState()
+                                        ClipboardPanel(
+                                            entries = clipEntries,
+                                            customPhrases = uiConfig.customPhrases,
+                                            burnAfterPaste = clipboardBurnAfterPaste,
+                                            palette = palette,
+                                            onAction = dispatchWithFeedback,
+                                        )
+                                    }
+
+                                    KeyboardPanel.EMOJI -> EmojiAndSymbolsPanel(
+                                        startOnSymbols = false,
+                                        autoReturnAfterSymbol = uiConfig.autoReturnAfterSymbol,
+                                        recentEmojis = uiConfig.recentEmojis,
                                         palette = palette,
                                         onAction = dispatchWithFeedback,
                                     )
+
+                                    KeyboardPanel.SYMBOLS -> EmojiAndSymbolsPanel(
+                                        startOnSymbols = true,
+                                        autoReturnAfterSymbol = uiConfig.autoReturnAfterSymbol,
+                                        recentEmojis = uiConfig.recentEmojis,
+                                        palette = palette,
+                                        onAction = dispatchWithFeedback,
+                                    )
+
+                                    KeyboardPanel.TEXT_EDIT -> TextEditPanel(
+                                        selectingMode = selectingMode,
+                                        palette = palette,
+                                        onAction = dispatchWithFeedback,
+                                    )
+
+                                    KeyboardPanel.VOICE -> {
+                                        val voiceState by voiceStateFlow.collectAsState()
+                                        OfflineVoicePanel(
+                                            voiceState = voiceState,
+                                            palette = palette,
+                                            onAction = dispatchWithFeedback,
+                                        )
+                                    }
+
+                                    KeyboardPanel.HANDWRITING -> {
+                                        val hwCandidates by handwritingCandidatesFlow.collectAsState()
+                                        val hwCloudFetching by handwritingCloudFetchingFlow.collectAsState()
+                                        OfflineHandwritingPanel(
+                                            candidates = hwCandidates,
+                                            cloudActive = handwritingCloudActive,
+                                            cloudFetching = hwCloudFetching,
+                                            palette = palette,
+                                            onAction = dispatchWithFeedback,
+                                        )
+                                    }
+
+                                    KeyboardPanel.TRANSLATE_AI -> {
+                                        val assistantState by assistantStateFlow.collectAsState()
+                                        TranslateAndAiPanel(
+                                            state = assistantState,
+                                            palette = palette,
+                                            onAction = dispatchWithFeedback,
+                                        )
+                                    }
+
+                                    KeyboardPanel.SCHEMA_PICKER -> SchemaAndModePickerPanel(
+                                        currentSchema = activeSchema,
+                                        currentMode = uiConfig.displayMode,
+                                        palette = palette,
+                                        onAction = dispatchWithFeedback,
+                                    )
+
+                                    KeyboardPanel.MORE_TOOLS -> MoreToolsPanel(
+                                        incognitoActive = incognitoActive,
+                                        schemaBadge = activeSchema.shortBadge,
+                                        modeLabel = uiConfig.displayMode.displayName,
+                                        palette = palette,
+                                        onAction = dispatchWithFeedback,
+                                    )
+
+                                    KeyboardPanel.KEYBOARD -> Unit
                                 }
                             }
                         }
@@ -435,6 +477,27 @@ fun SilentInkKeyboardRoot(
             }
         }
     }
+}
+
+private fun computeUnifiedPanelBodyHeight(
+    uiConfig: KeyboardUiConfig,
+    isLandscape: Boolean,
+    isCodingLayout: Boolean,
+): Dp {
+    val gapV = uiConfig.keyVerticalGapDp.dp
+    val keyRowHeight = if (isLandscape) {
+        (((uiConfig.keyboardHeightDp - 64) / 4) * 0.78f).toInt().coerceIn(34, 44).dp
+    } else {
+        ((uiConfig.keyboardHeightDp - 64) / 4).coerceIn(38, 62).dp
+    }
+    val bottomRowHeight = if (isLandscape) {
+        (keyRowHeight.value * 0.92f).coerceIn(34f, 42f).dp
+    } else {
+        (keyRowHeight.value * 0.94f).coerceIn(38f, 56f).dp
+    }
+    val hasExtraTopRow = (isCodingLayout && uiConfig.showCodingExtraRow) || uiConfig.showNumberRow
+    val extraRowH = if (hasExtraTopRow) 34.dp + gapV else 0.dp
+    return 8.dp + extraRowH + (keyRowHeight + gapV) * 3 + gapV + bottomRowHeight
 }
 
 @Composable

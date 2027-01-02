@@ -85,11 +85,9 @@ fun T9NineKeyLayout(
     val gapH = uiConfig.keyHorizontalGapDp.dp
     val gapV = uiConfig.keyVerticalGapDp.dp
 
-    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .height(if (isLandscape) 164.dp else 216.dp)
+            .fillMaxSize()
             .padding(horizontal = 4.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(gapH),
     ) {
